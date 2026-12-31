@@ -1,20 +1,7 @@
 <div align="center">
   <h1>FlashCUA</h1>
   <p><strong>Real-time computer use with open‑source VLMs</strong></p>
-  <p>
-    <a href="https://x.com/PranjalAggarw16">Pranjal Aggarwal</a> &nbsp;·&nbsp;
-    <a href="https://wellecks.com">Sean Welleck</a><br>
-    Carnegie Mellon University
-  </p>
-  <p>
-    <a href="https://cmu-l3.github.io/blog/2026/flashcua/"><img src="https://img.shields.io/badge/Blog-C84124?style=for-the-badge" alt="Blog"></a>
-    <a href="#demos"><img src="https://img.shields.io/badge/Demos-2563EB?style=for-the-badge" alt="Demos"></a>
-    <a href="#quickstart"><img src="https://img.shields.io/badge/Quickstart-0F766E?style=for-the-badge" alt="Quickstart"></a>
-    <a href="live/README.md"><img src="https://img.shields.io/badge/Docs-414856?style=for-the-badge" alt="Live guide"></a>
-  </p>
 </div>
-
-Give FlashCUA a typed or spoken instruction. A vision-language model reads your screen and streams clicks and keystrokes back to your desktop.
 
 > **Fork notice:** This repository is a modified derivative of
 > [Pranjal2041/FlashCUA](https://github.com/Pranjal2041/FlashCUA),
@@ -22,6 +9,8 @@ Give FlashCUA a typed or spoken instruction. A vision-language model reads your 
 > The original project is Copyright 2026 FlashCUA contributors and is
 > licensed under the Apache License 2.0. See [LICENSE](LICENSE) and
 > [NOTICE](NOTICE) for details.
+
+Give FlashCUA a typed or spoken instruction. A vision-language model reads your screen and streams clicks and keystrokes back to your desktop.
 
 ## CPU-based ASR & TTS enhancement
 
