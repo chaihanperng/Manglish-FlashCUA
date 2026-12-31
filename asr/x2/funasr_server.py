@@ -21,11 +21,22 @@ PORT = int(os.environ.get("ASR_PORT", "8010"))
 HOST = os.environ.get("ASR_HOST", "127.0.0.1")        # loopback unless asked otherwise: only local clients (say.py, live/listen.py)
 PARTIAL_SEC = float(os.environ.get("ASR_PARTIAL_SEC", "1.0"))   # pass-1 cadence: one partial per second of audio
 SILENCE_SEC = float(os.environ.get("ASR_SILENCE_SEC", "0.5"))   # trailing quiet needed to end an utterance (hangover)
+PAUSE_SEC = float(os.environ.get("ASR_PAUSE_SEC", "1.0"))       # a silence at least this long ends a sentence: the commit gets a full stop
 NOISE_FLOOR = float(os.environ.get("ASR_SILENCE_RMS", "0.005")) # minimum speech RMS: quieter frames are silence even in a quiet room
 NOISE_MULT, NOISE_CAP = 2.0, 0.02                      # adaptive threshold: 2x the quietest tenth of frames, capped (a loud steady voice is not "silence")
 FRAME = 640                                            # 20 ms of 16 kHz int16
 TAGS = re.compile(r"<\|[^|>]*\|>")
 TAIL = 9600                                            # 0.3 s of silence kept across segments
+SENT_END = re.compile(r"[。.!?！？…]")                        # the commit already ends a sentence: no second full stop
+CJK = re.compile(r"[\u4e00-\u9fff]")
+
+def end_mark(t):
+    """Full stop for a commit that a long pause ended: the LLM reads sentence breaks far more
+    easily.  A commit that already ends in punctuation keeps it; Chinese text gets 。, other text ."""
+    t = t.rstrip()
+    if not t or SENT_END.search(t[-1]):
+        return t
+    return t + ("。" if CJK.search(t[-4:]) else ".")
 
 def read_key():
     try:
@@ -62,6 +73,8 @@ async def listen(q):
     partial = ""                                       # pass-1 text of the current utterance
     sent = ""                                          # last full transcript pushed to the client
     since_pass = 0                                     # bytes received since the last pass-1 run
+    voice_end = -1.0                                   # seconds into the session of the last non-quiet frame
+    pending_mark = False                               # the last commit may earn a full stop once the pause proves long
 
     from collections import deque
     hist = deque(maxlen=500)                           # 20 ms frame RMS over the last ~10 s of this session
@@ -71,6 +84,7 @@ async def listen(q):
         """Track the session's noise floor from a long rolling history, not the current slice: in a
         slice that is all speech the quietest tenth is the speech itself, which would make the
         threshold swallow the speech; the history always includes earlier pauses or background."""
+        nonlocal voice_end
         frame_rem.extend(data)
         n = len(frame_rem) // FRAME
         if n == 0:
@@ -78,6 +92,9 @@ async def listen(q):
         a = np.frombuffer(bytes(frame_rem[:n * FRAME]), np.int16).astype(np.float32) / 32768
         rms = np.sqrt((a.reshape(n, -1) ** 2).mean(1) + 1e-12)
         hist.extend(rms.tolist())
+        loud = rms >= threshold()                      # the pause detector reads the same threshold as the commits
+        if loud.any():
+            voice_end = heard + (n - 1 - int(np.argmax(loud[::-1]))) * FRAME / 32000.0   # last non-quiet frame
         del frame_rem[:n * FRAME]
 
     def threshold():
@@ -137,7 +154,7 @@ async def listen(q):
             await push(committed + partial)
 
     async def finalize(keep_tail=True):
-        nonlocal buf, committed, partial, sent
+        nonlocal buf, committed, partial, sent, pending_mark
         if len(buf) < 3200:
             if not keep_tail:
                 buf = bytearray()
@@ -152,6 +169,7 @@ async def listen(q):
         partial = ""
         if t:
             committed += t
+            pending_mark = True                        # this commit ends an utterance: a full stop if the pause turns out to be long
         # pass-2 verification: push a correction when the batch pass disagrees with pass 1
         if committed != sent:
             await ws.send_str(json.dumps({"text": committed, "heard": heard, "replace": True,
@@ -159,11 +177,32 @@ async def listen(q):
                                           "first_pass": first, "second_pass": t}))
             sent = committed
 
+    async def maybe_mark():
+        """The pause that ended the last committed utterance, measured now that more audio proves it:
+        a silence of at least PAUSE_SEC ended a thought, so the commit earns a full stop — the LLM
+        reads the text far more easily with the sentence breaks in it.  The mark lands retroactively
+        (the utterance was committed at the 0.5 s hangover, before the pause could be judged long),
+        and the corrected transcript rides the replace frame the client already follows."""
+        nonlocal pending_mark, sent, committed
+        if not pending_mark or not committed:
+            return
+        pending_mark = False
+        if heard - voice_end < PAUSE_SEC:
+            return
+        marked = end_mark(committed)
+        if marked == committed:
+            return
+        committed = marked
+        await ws.send_str(json.dumps({"text": committed, "heard": heard, "replace": True}))
+        sent = committed
+
     ended = False
     try:
         while True:
             msg = await ws.receive()
             if msg.type == WSMsgType.BINARY:
+                if pending_mark and has_speech(msg.data):
+                    await maybe_mark()                                         # new speech proves the pause before it: the old commit may earn its full stop
                 add_frames(msg.data)
                 buf.extend(msg.data)
                 heard += len(msg.data) / 2 / 16000
@@ -179,6 +218,7 @@ async def listen(q):
                 if d == "end":
                     ended = True
                     await finalize(keep_tail=False)
+                    await maybe_mark()                                         # the last utterance's pause is known: the session ends on it
                     break
                 if d == "ping":
                     await ws.send_str(json.dumps({"pong": True, "text": "", "heard": 0}))
