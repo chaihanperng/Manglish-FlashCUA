@@ -44,8 +44,16 @@ class Dictation:
     def __init__(self, put, source=None):
         self.put, self.source, self._data = put, source, None
         self._stop = threading.Event()
+        self._cancelled = threading.Event()
         self._proc = None
         self._plock = threading.Lock()
+
+    def _put(self, *msg):
+        # A cancelled dictation must stay silent: its late "final"/"gone" could otherwise be
+        # mistaken for the next dictation's message (e.g. clearing _stop_mic and orphaning
+        # the new arecord, leaving the microphone busy until the panel restarts).
+        if not self._cancelled.is_set():
+            self.put(msg)
 
     def start(self):
         self._stop.clear()
@@ -71,6 +79,7 @@ class Dictation:
         self._kill_proc()
 
     def cancel(self):
+        self._cancelled.set()
         self._stop.set()
         self._kill_proc()
 
@@ -78,7 +87,7 @@ class Dictation:
         try:
             asyncio.run(self._session())
         except Exception:
-            self.put(("dictate", "gone"))
+            self._put("dictate", "gone")
 
     async def _session(self):
         try:
@@ -87,17 +96,17 @@ class Dictation:
         except OSError:
             ep = ""
         if not ep:
-            self.put(("dictate", "gone"))
+            self._put("dictate", "gone")
             return
         if self.source:
             try:
                 self._data = samples(self.source)
             except Exception:
-                self.put(("dictate", "gone"))
+                self._put("dictate", "gone")
                 return
         proc = None if self.source else self._mic()
         if proc is None and not self.source:
-            self.put(("dictate", "gone"))
+            self._put("dictate", "gone")
             return
         if proc is not None:
             self._set_proc(proc)
@@ -105,10 +114,10 @@ class Dictation:
             async with aiohttp.ClientSession() as sess:
                 async with sess.ws_connect(ep + "/listen", headers={"Authorization": "Bearer " + key},
                                            compress=0) as ws:
-                    self.put(("dictate", "start"))
+                    self._put("dictate", "start")
                     await self._talk(ws, proc)
         except Exception:
-            self.put(("dictate", "gone"))
+            self._put("dictate", "gone")
         finally:
             if proc is not None:
                 try:
@@ -285,14 +294,14 @@ class Dictation:
                         if t == shown:
                             continue
                         if t.startswith(shown):                                               # growth: hand the caller just the new tail
-                            self.put(("dictate", "piece", t[len(shown):]))
+                            self._put("dictate", "piece", t[len(shown):])
                         else:                                                                 # a correction to earlier words: replace the shown text
-                            self.put(("dictate", "replace", t))
+                            self._put("dictate", "replace", t)
                         shown = t
                     else:                                                                     # legacy delta piece
                         shown += t
                         full = shown
-                        self.put(("dictate", "piece", t))
+                        self._put("dictate", "piece", t)
             except Exception:
                 pass
 
@@ -305,7 +314,7 @@ class Dictation:
             await asyncio.wait_for(recv_task, timeout=8)                                   # after "end" the server's close should follow at once
         except Exception:
             recv_task.cancel()
-        self.put(("dictate", "final", full or shown))
+        self._put("dictate", "final", full or shown)
 
 
 if __name__ == "__main__":
