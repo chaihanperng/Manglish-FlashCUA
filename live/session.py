@@ -62,6 +62,23 @@ def closing(answer):
     if re.search(r"\bdone!\W*$", answer): return "done"
     return "" if re.search(r"[A-Za-z_]{2,}![\w\"'(+-]|\b(" + "|".join(EVENTS + LOOK) + r")!", answer) else "sentence"
 
+TEXT_EVENTS = ("answer", "done", "fail")
+
+def text_output_state(prog):
+    """For a (possibly partial) RIL program: True if its single event is a text-output event
+    (answer!/done!/fail!), False if it is another event, None while the event name is still open."""
+    if "«" not in prog:
+        return False if prog.strip() else None
+    s = prog.split("«", 1)[1].lstrip()
+    word = re.match(r"[A-Za-z_]*", s).group(0)
+    if not word:
+        return None if not s else False
+    if word in TEXT_EVENTS:
+        return True if s.startswith(word + "!") else None
+    if any(ev.startswith(word) for ev in TEXT_EVENTS):
+        return None
+    return False
+
 
 def program(answer, over, one=False):
     """-> the answer with its programs in « », and whether it ends here. The same program in other brackets is still one, and so is a line that begins with an event; what is inside
@@ -279,6 +296,7 @@ class Context:
 class Session:
     optional_audio = False
     timestamp_logs = False
+    per_turn_thinking = False
     context_type = Context
 
     def __init__(self, engine, link, frames, o):
@@ -411,6 +429,8 @@ class Session:
         if mem and not o.get("system"):
             o = {**o, "system": models.PROMPT_PATH.read_text().strip() + memory.block(mem if isinstance(mem, str) else None)}
         self.units = models.configure(self.ctx, model, o)
+        self.text_reasoning = bool(o.get("text_effort") and getattr(self.ctx, "effort", "off") == "off"
+                                   and self.per_turn_thinking)
         self.link.send(wire.LOG, wire.ctrl(units=self.units))
 
     # ---- what arrives (its own thread; everything that touches the engine is handed to the loop)
@@ -645,32 +665,74 @@ class Session:
 
     async def _generate_turn(self, f, say, heard, small, t_turn):
         c, redo = self.ctx, 0
+        text_reasoning = bool(getattr(self, "text_reasoning", False) and self.one)
         while True:
-            t_p = now(); stamp = self.stamp(f); ids, at, _ = c.prompt(len(c.turns), c.cut, f, say, stamp); gen = self._request(ids, at, int(self.o.get("max_tokens", 1500))); text, toks, t_first, again = "", [], 0, False
-            async for out in gen:
-                if not t_first:
-                    if self.said: say = " ".join([say, *self.said]).strip(); heard += self.sentences; self.said.clear(); self.sentences.clear(); again = True; break
-                    t_first = now(); cached = out.num_cached_tokens; self.n += 1; self.acts.append([self.n, f.n if f else self.used, False, c.lead]); act = self.acts[-1]; del self.acts[:-4]
-                text += out.text
-                toks.extend(out.token_ids)
-                act[3], ends = c.action(text, out.finished, self.one)
-                act[2] = out.finished; self._send()
-                th = getattr(out, "thought", None)                                           # (live thinking tokens for the client's display: the count while the thought runs, 0 when it ends)
-                if th is not None and c.effort != "off" and (th != self._th or (out.answer_tokens or 0) - self._th_n >= 8):
-                    self._th, self._th_n = th, out.answer_tokens or 0
-                    self.link.send(wire.LOG, wire.ctrl(thinking=self._th_n if th else 0))
-                if self.stopped or ends: break
-            await gen.aclose()
+            t_p = now(); stamp = self.stamp(f); ids, at, _ = c.prompt(len(c.turns), c.cut, f, say, stamp)
+            max_tokens = int(self.o.get("max_tokens", 1500))
+            text, toks, t_first, again = "", [], 0, False
+            act = None; out = None; cached = None; reasoning_on = False
+            while True:  # off pass, then (only for a text-output event) a reasoning-on pass
+                if reasoning_on:
+                    gen = self._request(ids, at, max_tokens, thinking=True)
+                    text, toks, t_first = "", [], 0
+                    t_p = now()
+                elif text_reasoning:
+                    gen = self._request(ids, at, max_tokens, thinking=False)
+                else:
+                    gen = self._request(ids, at, max_tokens)
+                aborted = False
+                async for out in gen:
+                    if not t_first:
+                        if self.said:
+                            say = " ".join([say, *self.said]).strip(); heard += self.sentences; self.said.clear(); self.sentences.clear(); again = True; break
+                        t_first = now(); cached = out.num_cached_tokens
+                        if not (text_reasoning and not reasoning_on):
+                            self.n += 1; self.acts.append([self.n, f.n if f else self.used, False, c.lead]); act = self.acts[-1]; del self.acts[:-4]
+                    text += out.text
+                    toks.extend(out.token_ids)
+                    if text_reasoning and not reasoning_on and act is None:
+                        state = text_output_state(c.action(text, out.finished, self.one)[0])
+                        if state is None:
+                            if out.finished: state = False
+                            else: continue
+                        if state:
+                            aborted = True
+                            break
+                        self.n += 1; self.acts.append([self.n, f.n if f else self.used, False, c.lead]); act = self.acts[-1]; del self.acts[:-4]
+                    answer_view = (text.partition(c.mark)[2] if c.mark in text else "") if reasoning_on else text
+                    act[3], ends = c.action(answer_view, out.finished, self.one)
+                    act[2] = out.finished; self._send()
+                    th = getattr(out, "thought", None)                                           # (live thinking tokens for the client's display: the count while the thought runs, 0 when it ends)
+                    if th is not None and (c.effort != "off" or reasoning_on) and (th != self._th or (out.answer_tokens or 0) - self._th_n >= 8):
+                        self._th, self._th_n = th, out.answer_tokens or 0
+                        self.link.send(wire.LOG, wire.ctrl(thinking=self._th_n if th else 0))
+                    if self.stopped or ends: break
+                await gen.aclose()
+                if again: break
+                if aborted:
+                    reasoning_on = True
+                    continue
+                if act is None:
+                    self.n += 1; self.acts.append([self.n, f.n if f else self.used, False, c.lead]); act = self.acts[-1]; del self.acts[:-4]
+                    answer_view = (text.partition(c.mark)[2] if c.mark in text else "") if reasoning_on else text
+                    act[3], _ = c.action(answer_view, True, self.one)
+                break
             if not again: break
             redo += 1
         # Only a sentence, no program: it speaks to the user. Once it may have forgotten the program, and is told so; twice in a row it means that it has finished.
         # An answer with anything like a command in it is never that: it wants to go on, and only its form was wrong.
         kind = "" if self.stopped else closing(act[3]); self.prose = self.prose + 1 if kind == "sentence" else 0
         if kind == "done" or self.prose == 2: act[3] = act[3].rstrip() + "\n«done!»"; self.prose = 0
-        act[2] = True; self._send(); t_end = now(); body = act[3].partition("«")[2].strip(); thought = text.partition(c.mark)[0] if c.effort != "off" else ""
+        act[2] = True; self._send(); t_end = now(); body = act[3].partition("«")[2].strip()
+        thought = text.partition(c.mark)[0] if (c.effort != "off" or reasoning_on) else ""
         if not toks or toks[-1] != c.end: toks.append(c.end)
         made = len(toks) if out.answer_tokens is None else out.answer_tokens
-        thought, toks = c.style.reply(c, act[3], thought, c.answer(text), toks)
+        if reasoning_on and c.effort == "off":
+            # Base prompt/history stay in the reasoning-off template: keep the final program only.
+            thought = text.partition(c.mark)[0] if c.mark in text else ""
+            toks = c.enc(act[3]) + [c.end]
+        else:
+            thought, toks = c.style.reply(c, act[3], thought, c.answer(text), toks)
         if "«" not in act[3]: self.errors.setdefault(self.n, []).append(NOTHING)
         if getattr(program, "rescued", False): self.errors.setdefault(self.n, []).append(STRAY)   # (a raw » in a string: the grammar should have kept it out; say so, or the model repeats it)
         if getattr(c, "stray", False): self.errors.setdefault(self.n, []).append(LEAK); c.stray = False   # (reasoning leaked into the answer: held back from the marker on, or dropped whole if it cut the program in half; the model is told)

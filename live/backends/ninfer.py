@@ -509,6 +509,7 @@ def bind(engine, options, previous=None):
 class Session(session.Session):
     optional_audio = True
     timestamp_logs = True
+    per_turn_thinking = True
     context_type = Context
 
     def __init__(self, engine, link, frames, o):
@@ -546,13 +547,15 @@ class Session(session.Session):
             f.ident, f.sent = last.ident, last.sent
         super()._frame(f, raw)
 
-    def _request(self, ids, at, max_tokens):
+    def _request(self, ids, at, max_tokens, *, thinking=None):
         read_ahead = max_tokens == 1
         if read_ahead:
             self.ctx.marks.add(len(ids))
+        if thinking is None:
+            thinking = self.ctx.effort != "off"
         return self.engine.generate(
             self.ctx.parts(ids, at), max_tokens, self.sample,
-            thinking=self.ctx.effort != "off",
+            thinking=thinking,
             grammar=None if read_ahead else self.grammar)
 
     async def _prefetch(self):
