@@ -77,7 +77,7 @@ You can use FlashCUA on [macOS](live/README.md#macos), [Windows](live/WINDOWS.md
 | :--- | :--- |
 | [**Modal**](#run-qwen4-on-a-live-desktop) | You can run Qwen4 on one B300 or choose [DeepSeek, Inkling, or Glimmer](live/README.md#profiles). |
 | [**Reactor Serve**](https://www.reactor.inc/product/serve) | You can use [BlueDiver](https://github.com/reactor-team/reactor-cookbook/tree/main/examples/bluediver#set-up-reactor-serve)’s Mac app or Python client to run Qwen4 on one B200. |
-| [**Local GPU**](#run-qwen4-on-your-own-gpu) | You can run Qwen4 on [Windows (RTX&nbsp;3090)](live/WINDOWS.md#build-from-source), [Linux (RTX&nbsp;5090)](live/README.md#linux-server), and soon&nbsp;on&nbsp;Mac. |
+| [**Local GPU**](#run-qwen4-on-your-own-gpu) | You can run Qwen4 on [Windows (RTX&nbsp;3090)](live/WINDOWS.md#build-from-source), [Linux (RTX&nbsp;3090, NInfer-all UD-Q4_K_M)](#local-rtx-3090-stack-ninfer-all--qwen4-35b-a3b-ud-q4_k_m), [Linux (RTX&nbsp;5090)](live/README.md#linux-server), and soon&nbsp;on&nbsp;Mac. |
 
 ## Quickstart
 
@@ -140,6 +140,21 @@ python live/windows.py app
 Click **Control computer** at the top of the screen, type a request and press **Enter**. You can also click the microphone to speak. Live can control the real desktop. Press **Esc** once to stop, even from another app. The [Windows guide](live/WINDOWS.md) covers packaging, connecting to an existing server and measuring capture-to-click latency.
 
 [live/local.sh](live/local.sh) runs the live server on a Linux machine with its own GPU, without Modal or vLLM. The model runs in a [ninfer](https://github.com/Neroued/ninfer) server, which must be built from a fork for now. It has been tested on one RTX 5090. [Setup and differences](live/README.md#run-locally-with-ninfer).
+
+### Local RTX 3090 stack: NInfer-all + Qwen4-35B-A3B UD-Q4_K_M
+
+Manglish FlashCUA's local deployment runs on an **NVIDIA RTX 3090 (24 GB)** with **NInfer-all** and the **Qwen4-35B-A3B UD-Q4_K_M** quant (host expert offload, BF16 n-gram table, vision enabled). NInfer-all serves the standard Chat Completions API on port `8080`; a small compatibility shim on port `8000` translates FlashCUA's `/v1/chat/serialized` requests (prompt pieces, token IDs, `/dev/shm` images, grammar, assistant prefill) to and from NInfer-all. This is needed because the `flashcua-live` ninfer fork targets newer architectures and does not support the RTX 3090 (`sm_86`).
+
+| Component | Port | Details |
+| :--- | :--- | :--- |
+| NInfer-all + Qwen4-35B-A3B | `8080` | `qwen4-35b-a3b-ud-q4_k_m`; `kv-dtype rk8v4`, max concurrency 2, 262144 context, vision overlay, structured outputs, assistant prefill |
+| Serialized-chat shim | `8000` | OpenAI Chat Completions ↔ FlashCUA serialized protocol, including images, grammar and streamed token IDs |
+| FlashCUA live server | `9000` | `LIVE_ENGINE=ninfer`, bound to the LAN address for the Windows/Linux panels |
+| SenseVoice ASR | `8010` | CPU only, two-pass streaming dictation |
+| kuih-tts | `8023` | CPU streaming TTS (`yiklun`); Piper ryan/chaowen is the local fallback |
+| NInfer monitor | `8090` | NInfer-all stats dashboard |
+
+The live stack uses the shared API key `~/.ninfer_api_key` and model id `qwen4-35b-a3b`. Local startup and stop scripts live outside the repository under `~/ninfer/ninfer-shim/`: `start-q4km.sh` launches the full stack (NInfer-all, shim, FlashCUA live, SenseVoice, kuih-tts, voice daemon, monitor and panel), and `stop.sh` stops it.
 
 ## How it works
 
