@@ -23,6 +23,32 @@ Give FlashCUA a typed or spoken instruction. A vision-language model reads your 
 > licensed under the Apache License 2.0. See [LICENSE](LICENSE) and
 > [NOTICE](NOTICE) for details.
 
+## CPU-based ASR & TTS enhancement
+
+The main enhancement in this fork is a **CPU-only speech layer** for FlashCUA: live spoken dictation is handled by a CPU SenseVoice ASR server, and replies are spoken back through CPU TTS engines. The GPU stays reserved for the CUA/VLM model.
+
+### Packages and models used
+
+#### ASR (CPU)
+
+- **SenseVoice** (`iic/SenseVoiceSmall`, [FunAudioLLM/SenseVoice](https://github.com/FunAudioLLM/SenseVoice)) — offline, non-autoregressive speech-recognition model.
+- **FunASR** ([modelscope/FunASR](https://github.com/modelscope/FunASR)) — model runtime (`funasr.AutoModel`).
+- **ModelScope** ([modelscope/modelscope](https://github.com/modelscope/modelscope)) — downloads and resolves the SenseVoice model.
+- **PyTorch CPU** ([pytorch.org](https://pytorch.org/)) and **TorchAudio** ([pytorch.org/audio](https://pytorch.org/audio/)) — CPU inference backend.
+- **aiohttp** ([aio-libs/aiohttp](https://github.com/aio-libs/aiohttp)) — WebSocket ASR server and panel client.
+- **NumPy** ([numpy.org](https://numpy.org/)) — PCM and frame processing.
+- **sounddevice** ([python-sounddevice](https://python-sounddevice.readthedocs.io/)) — microphone capture on Windows; Linux uses **`arecord`** from ALSA utils.
+
+#### TTS (CPU)
+
+- **kuih-tts** ([suarify/kuih-tts-py](https://github.com/suarify/kuih-tts-py)) — primary streaming CPU TTS service (`yiklun` voice, 24 kHz). Its runtime stack includes **onnxruntime**, **jieba**, **misaki**, **spaCy**, **soundfile**, **huggingface-hub**, **pypinyin**, **cn2an**, **num2words**, **ordered-set**, **ToJyutping**, and **opencc-python-reimplemented**.
+- **MeloTTS** ([myshell-ai/MeloTTS](https://github.com/myshell-ai/MeloTTS)) — resident CPU `ZH_MIX_EN` voice worker in `live/melo_worker.py`, using **PyTorch CPU**, **torchaudio**, **transformers**, **jieba**, **pypinyin**, **cn2an**, and **librosa**.
+- **Piper** (`piper-tts[zh]`, [OHF-Voice/piper1-gpl](https://github.com/OHF-Voice/piper1-gpl)) — local fallback voices `en_US-ryan-high` and `zh_CN-chaowen-medium`; the `[zh]` extra installs **g2pw**, **transformers**, **sentence-stream**, and **unicode-rbnf**.
+- **NumPy** — PCM resampling and loudness normalization.
+- **sounddevice** — audio playback on Windows; Linux uses **`aplay`** from ALSA utils.
+
+CPU ASR/TTS keeps dictation and speech synthesis off the GPU, so the CUA/VLM inference remains the main GPU consumer.
+
 ## Local changes in this fork
 
 Relative to upstream `origin/main` at commit `ab2b1b1`, this fork adds:
