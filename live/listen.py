@@ -15,6 +15,39 @@ TAGS = re.compile(r"<\|[^|>]*\|>")
 CHUNK = 3200                                   # bytes per message: 0.1 s of 16 kHz mono int16
 MICS = ["plughw:CARD=Snowball,DEV=0", "plughw:CARD=PCH,DEV=0", "default"]
 
+# The mic device is exclusive: a session that outlives its Dictation (a stream the panel dropped
+# while it still ran, a cancel that raced the capture start) would hold the device and every later
+# session would fail with "gone".  The holder is the capture of the newest session; a new one
+# reclaims it first, so the mic is never left busy by a session nobody listens to anymore.
+_MIC_LOCK = threading.Lock()
+_MIC_HOLDER = None
+
+
+def _reclaim_mic():
+    """Kill the capture of an earlier session, if one is still alive."""
+    global _MIC_HOLDER
+    with _MIC_LOCK:
+        prev, _MIC_HOLDER = _MIC_HOLDER, None
+    if prev is not None:
+        try:
+            prev.kill()
+            prev.wait(timeout=2)
+        except Exception:
+            pass
+
+
+def _hold_mic(capture):
+    global _MIC_HOLDER
+    with _MIC_LOCK:
+        _MIC_HOLDER = capture
+
+
+def _release_mic(capture):
+    global _MIC_HOLDER
+    with _MIC_LOCK:
+        if _MIC_HOLDER is capture:
+            _MIC_HOLDER = None
+
 
 def clean(t):
     return TAGS.sub("", t or "").strip()
@@ -46,6 +79,7 @@ class Dictation:
         self._stop = threading.Event()
         self._cancelled = threading.Event()
         self._proc = None
+        self._thread = None
         self._plock = threading.Lock()
 
     def _put(self, *msg):
@@ -57,7 +91,8 @@ class Dictation:
 
     def start(self):
         self._stop.clear()
-        threading.Thread(target=self._run, daemon=True, name="dictation").start()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="dictation")
+        self._thread.start()
 
     def _set_proc(self, proc):
         with self._plock:
@@ -65,6 +100,7 @@ class Dictation:
             stopped = self._stop.is_set()
         if stopped and proc is not None:
             self._kill_proc(proc)
+            _release_mic(proc)
 
     def _kill_proc(self, proc=None):
         p = proc if proc is not None else self._proc
@@ -73,15 +109,30 @@ class Dictation:
                 p.kill()
             except Exception:
                 pass
+            _release_mic(p)
 
     def stop(self):
         self._stop.set()
         self._kill_proc()
+        self._joined()
 
     def cancel(self):
         self._cancelled.set()
         self._stop.set()
         self._kill_proc()
+        self._joined()
+
+    def _joined(self):
+        """Wait briefly for the session thread to finish its own cleanup: the kill above only
+        signals, and a session that outlives its stop() would keep the microphone (and its stream)
+        alive.  Bounded, so a wedged session can never freeze the caller; the mic holder guard in
+        _mic() reclaims the device from any session that is still slow to die."""
+        t = getattr(self, "_thread", None)
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            try:
+                t.join(timeout=3)
+            except Exception:
+                pass
 
     def _run(self):
         try:
@@ -125,6 +176,7 @@ class Dictation:
                     proc.wait(timeout=2)
                 except Exception:
                     pass
+                _release_mic(proc)                                                # the device is free for the next session
             with self._plock:
                 if self._proc is proc:
                     self._proc = None
@@ -151,6 +203,7 @@ class Dictation:
         for dev in devs:
             if self._stop.is_set():
                 return None
+            _reclaim_mic()                                                        # the device is exclusive: an earlier session's capture must be gone before this one opens it
             try:
                 p = subprocess.Popen(["arecord", "-q", "-D", dev, "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw"],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -158,6 +211,7 @@ class Dictation:
                 continue
             time.sleep(0.4)
             if p.poll() is None:
+                _hold_mic(p)
                 return p
             try:
                 p.kill()
@@ -179,6 +233,7 @@ class Dictation:
             if dev is not None:
                 dev = int(dev) if dev.isdigit() else next(
                     (i for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0 and dev.lower() in d["name"].lower()), None)
+            _reclaim_mic()                                                        # the device is exclusive: an earlier session's capture must be gone before this one opens it
             q = _q.Queue()
 
             def cb(indata, frames, t, status):
@@ -215,6 +270,7 @@ class Dictation:
 
         m.kill = _kill
         m.wait = lambda timeout=2: 0
+        _hold_mic(m)
         return m
 
     async def _talk(self, ws, proc):
