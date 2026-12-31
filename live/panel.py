@@ -433,6 +433,7 @@ class Panel:
         self.listening = False                                                              # a dictation is open (listen.py)
         self.dictation = None
         self._dict_seen = ""
+        self._dict_rendered = None     # the dictation text the box last showed: a box that differs from it was hand-edited, and the user's text then wins over the server's transcript
         self._dict_seed = ""            # a continued dictation's seeded words: never a trigger on their own
         self._dict_resume = False       # this dictation continues after a mistrigger RESUME
         self._pending = None            # {"trigger", "task"}: a trigger waits for the voice confirmation
@@ -749,6 +750,7 @@ class Panel:
         self._input_buf = text or ""
         self.placeholder = False
         self._render_input()
+        self._dict_rendered = self._input_buf            # every render becomes the reference: a box that later differs from it was hand-edited
 
     def _input_text(self):
         return "" if self.placeholder else self._raw_text()
@@ -1521,16 +1523,37 @@ class Panel:
         run.pause_rel.set()
         self.set_status("Resumed", self.GREEN, 4)
 
+    def _dict_box(self):
+        """The box's text right now, read from the widget itself — not the cached _input_buf.
+        A user edit lands in the widget immediately, while the <<Modified>> event that refreshes
+        _input_buf is only delivered on a later turn of the event loop; a dictation frame drained
+        by poll() in between would see the stale cache and mistake the box for untouched.  The
+        widget is the single source of truth: whatever it holds is what the user sees (and edited).
+        The reference is left untouched here — the caller compares against the PREVIOUS frame's
+        reference, and refreshes it only after deciding."""
+        canon = self._raw_text()
+        if canon != self._input_buf:
+            self._input_buf = canon                                                         # keep the cache in step (Send reads the widget anyway)
+        return canon
+
     def _on_dictate(self, sub, text=""):
         if sub == "start":
-            self._asr_text = ""
+            self._last = ""                                                                       # the server's newest transcript, piece or replace alike
+            self._dict_rendered = None
+            self._dict_seen = ""
             return
         if not self.listening:
             return                                                                          # stray messages from a cancelled dictation
         if sub == "replace":
-            old = getattr(self, "_asr_text", "")
-            self._asr_text = text
-            delta = text[len(old):] if text.startswith(old) else text                 # the new tail vs a correction of earlier words
+            prev_last = getattr(self, "_last", "")                                             # the transcript before this frame: pieces AND replaces feed it, so it is never stale
+            self._last = text
+            # The new tail is measured against prev_last — not against the previous replace frame.
+            # listen.py turns almost every server frame into a piece, so the last replace is usually
+            # stale (often empty): measuring against it made delta the WHOLE transcript, and the
+            # trigger scan below re-fired on words already spoken (a pass-2 correction re-armed the
+            # task) while off went negative after a hand-edit (the armed task lost its middle).
+            # A true correction to earlier words has no clean tail: delta stays empty, nothing re-fires.
+            delta = text[len(prev_last):] if text.startswith(prev_last) else ""
             if self._tts_busy:
                 self._dict_gated = True
                 if not self._gate_shown:
@@ -1544,8 +1567,17 @@ class Panel:
                 self._confirm_check(delta)
                 return
             seed = self._dict_seed if self._dict_resume else ""
-            self._dict_seen = seed + text
+            box = self._dict_box()                                                             # the widget, read now: the user's edits land in it at once
+            if getattr(self, "_dict_rendered", None) is not None and box != self._dict_rendered:
+                # The user edited the box mid-dictation (deleted words, or cleared it): their text is
+                # what they want to see.  The server's transcript is the whole session — it still
+                # carries the words they deleted, so re-rendering from it would bring them all back.
+                # Keep their text; append only the new tail the server transcribed since the last frame.
+                self._dict_seen = box + delta
+            else:
+                self._dict_seen = seed + text
             self._set_input(self._dict_seen)
+            self._dict_rendered = self._dict_seen
             if not delta.strip() or self.busy or self._pending:
                 return
             m = AUTO_SEND_TRIGGERS.search(delta)
@@ -1581,8 +1613,13 @@ class Panel:
             if self._confirm_mic:
                 self._confirm_check(text)                                                    # the window is open: this piece is the answer, not new text
                 return
+            self._last = getattr(self, "_last", "") + text                                    # the server's transcript grew by this tail
+            box = self._dict_box()
+            if getattr(self, "_dict_rendered", None) is not None and box != self._dict_rendered:
+                self._dict_seen = box                                                         # the user edited the box: their text wins, deleted words stay deleted
             self._dict_seen += text
             self._set_input(self._dict_seen)                                                # the box follows the dictation live
+            self._dict_rendered = self._dict_seen
             if not text.strip() or self.busy or self._pending:
                 return
             m = AUTO_SEND_TRIGGERS.search(text) if text.strip() else None            # the NEW piece carries the signal: the accumulated/seeded text can never re-fire
@@ -1613,6 +1650,9 @@ class Panel:
                 self._confirm_end("Confirmation ended — the task stays in the box; Send or Enter to run", self.ORANGE)
             return
         text = text.strip()
+        box = self._dict_box()
+        if getattr(self, "_dict_rendered", None) is not None and box != self._dict_rendered:
+            text = box.strip()                                                               # the user edited the box: their text wins, deleted words stay deleted
         if len(text) < 2:
             self._show_placeholder()
             self.set_status("The panel was speaking — nothing heard; say it again once it is done" if gated
@@ -1620,6 +1660,7 @@ class Panel:
             return
         self._dict_seen = text                                                               # the server's joined text is authoritative, even if a piece was lost
         self._set_input(text)
+        self._dict_rendered = self._dict_seen
         if not self.busy and not self._pending:
             new = text[len(self._dict_seed):] if self._dict_resume and text.startswith(self._dict_seed) else text
             m = AUTO_SEND_TRIGGERS.search(new)                                             # ⏹ before the last flush: the joined text may still carry the word — but only the words after the seed of a continued dictation

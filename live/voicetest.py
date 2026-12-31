@@ -38,7 +38,7 @@ WANT_CONSTS = {"AUTO_SEND_TRIGGERS", "CONFIRM_PROMPT", "CONFIRM_WORDS", "CANCEL_
                "CONFIRM_RESUME_WORDS", "CONFIRM_WINDOW", "TTS_GRACE", "PAUSE_WORDS", "RESUME_WORDS",
                "STOP_TASK_WORDS", "PAUSE_SAY", "NINFER_URL", "NINFER_MODEL", "SUMMARY_SYSTEM"}
 WANT_METHODS = {"_hit_word", "_auto_send_hit", "_seam", "_arm_task", "_on_stop_word", "_on_dictate",
-                "_start_stop_mic", "_stop_listening", "_tick", "_escape_key", "_extend_confirm_window",
+                "_dict_box", "_start_stop_mic", "_stop_listening", "_tick", "_escape_key", "_extend_confirm_window",
                 "_speak", "_speak_prompt", "_confirm_check", "_confirm_word", "_confirm_resume",
                 "_confirm_timeout", "_pause_now", "_resume_now", "_stop_task_now"}
 
@@ -89,6 +89,7 @@ def fake_panel(ns, busy=False):
     p.busy, p.listening = busy, False
     p._stop_mic, p._stop_restarts = None, 0
     p._confirm_mic, p._pending, p._dict_seen = False, None, ""
+    p._dict_rendered = None           # mirrors panel.py: the box text dictation last rendered
     p._dict_seed, p._dict_resume = "", False
     p._tts_busy, p._tts_gen, p._gate_shown, p._dict_gated = False, 0, False, False
     p._confirm_seen = ""
@@ -100,7 +101,10 @@ def fake_panel(ns, busy=False):
     p.after_calls, p.after_cancels = [], []
     p.set_status = lambda text, color=None, clear_after=None: p.statuses.append(text)
     p._voice_send = lambda payload, spawn=True: p.voices.append(payload)
-    p._set_input = lambda t: p.inputs.append(t)
+    p._set_input = lambda t: (setattr(p, "_widget", t or ""), setattr(p, "_input_buf", t or ""), p.inputs.append(t))
+    p._input_buf = ""
+    p._widget = ""                    # the simulated entry widget: _raw_text reads it, so a test can
+    p._raw_text = lambda: p._widget   # simulate a user edit that the <<Modified>> cache has not caught up with
     p._listen_refresh = lambda: None
     p._show_placeholder = lambda: None
     p._ask_confirm = lambda trig, task: p.stops.append(("ask_confirm", trig, task))
@@ -277,6 +281,70 @@ def panel_tests():
     p._on_dictate("final", "发送文件到群里嗯")                       # the seed's own 发送 must not re-fire on the joined text
     check("final: the seed's words never re-arm the continued dictation",
           not any(s[0] == "ask_confirm" for s in p.stops), f"{p.stops}")
+
+    # --- a hand-edit mid-dictation: the user's text wins, deleted words never come back.
+    # The widget is edited directly (what the user does); _input_buf is left stale on purpose —
+    # the <<Modified>> event that would refresh it can lag a dictation frame by an event-loop turn.
+    p.stops, p.listening, p._pending, p._confirm_mic = [], True, None, False
+    p._dict_seen, p._dict_seed, p._dict_resume = "", "", False
+    p._on_dictate("start", "")
+    p._on_dictate("piece", "帮我把桌面整理干净")
+    check("hand-edit: the dictation types into the box", p._widget == "帮我把桌面整理干净", f"widget={p._widget!r}")
+    p._widget = "帮我把桌面整理"                                        # the user deletes 干净; the cache still holds the old text
+    p._on_dictate("piece", "然后重启浏览器")
+    check("hand-edit: deleted words stay deleted (piece)",
+          p._widget == "帮我把桌面整理然后重启浏览器", f"widget={p._widget!r}")
+    check("hand-edit: the stale cache caught up with the widget", p._input_buf == p._widget)
+
+    p._widget = "整理桌面"                                              # a second edit, mid-flight
+    p._on_dictate("replace", "帮我把桌面整理干净然后重启浏览器好了")    # a pass-2 correction: the server's whole transcript, with one new word
+    check("hand-edit: deleted words stay deleted (replace)",
+          p._widget == "整理桌面好了", f"widget={p._widget!r}")
+
+    p._widget = "打开天气"                                              # the user rewrites the box entirely
+    p._on_dictate("final", "帮我把桌面整理干净然后重启浏览器")         # the session's joined text
+    check("hand-edit: the final keeps the user's text, not the transcript",
+          p._widget == "打开天气", f"widget={p._widget!r}")
+    check("hand-edit: no trigger re-fires on the user's own words",
+          not any(s[0] == "ask_confirm" for s in p.stops), f"{p.stops}")
+
+    # --- a pass-2 correction (replace frame): the new tail is measured against the transcript just
+    # before the frame (pieces AND replaces feed _last), never against the previous replace — that
+    # one is stale (listen.py turns most frames into pieces), and scanning it re-fired the trigger on
+    # words already spoken and drove the offset negative after a hand-edit.
+    p.stops, p.listening, p._pending, p._confirm_mic = [], True, None, False
+    p._dict_seen, p._dict_seed, p._dict_resume = "", "", False
+    p._on_dictate("start", "")
+    p._on_dictate("piece", "发送消息给张三")                             # the trigger arms the task once
+    check("pass-2: the trigger arms on the piece that spoke it",
+          p.stops == [("ask_confirm", "发送", "消息给张三")], f"{p.stops}")
+    p.stops = []
+    p._on_dictate("replace", "请把消息发送给张三")                        # a correction to earlier words; 发送 survives
+    check("pass-2: a correction re-fires no trigger", not p.stops, f"{p.stops}")
+    check("pass-2: the correction lands in the box", p._widget == "请把消息发送给张三", f"widget={p._widget!r}")
+
+    # a replace that GROWS with a genuinely new trigger arms once, with a cleanly seamed task
+    p.stops, p.listening, p._pending = [], True, None
+    p._dict_seen, p._dict_seed, p._dict_resume = "", "", False
+    p._on_dictate("start", "")
+    p._on_dictate("piece", "打开浏览器搜索天气")
+    p._widget = "打开浏览器"                                              # the user deletes 搜索天气 mid-flight
+    p._on_dictate("replace", "打开浏览器搜索天气然后发送给李四")          # pass-2: the tail 然后发送给李四 is new speech
+    check("pass-2: a new tail with a trigger arms once",
+          p.stops == [("ask_confirm", "发送", "打开浏览器然后给李四")], f"{p.stops}")
+    check("pass-2: the hand-edit survives the correction", p._widget == "打开浏览器然后发送给李四", f"widget={p._widget!r}")
+
+    # the user deletes the trigger, then a no-growth replace must NOT bring it back as an arm
+    p.stops, p.listening, p._pending = [], True, None
+    p._dict_seen, p._dict_seed, p._dict_resume = "", "", False
+    p._on_dictate("start", "")
+    p._on_dictate("piece", "整理桌面发送")
+    p.stops = []
+    p._widget = "整理桌面"                                               # the user removes 发送 on purpose
+    p._on_dictate("replace", "整理桌面发送")                             # a correction with no new tail
+    check("pass-2: a deleted trigger is not resurrected by a correction", not p.stops, f"{p.stops}")
+    check("pass-2: the box keeps the user's deletion", p._widget == "整理桌面", f"widget={p._widget!r}")
+
     p._confirm_mic = False
 
     # --- the task's mic: fixed words, matched the instant they arrive
