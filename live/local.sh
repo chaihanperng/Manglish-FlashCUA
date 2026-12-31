@@ -17,7 +17,7 @@ ENDPOINT_FILE="$RUN_DIR/endpoint"
 # For server.py and the Rust link. ninfer.py reads the NINFER_ variables itself.
 export LIVE_ENGINE=ninfer
 export LIVE_PORT="${LIVE_PORT:-9000}"
-export LIVE_BIND="${LIVE_BIND:-127.0.0.1}"
+export LIVE_BIND="${LIVE_BIND:-192.168.0.125}"
 export LIVENET="${CARGO_TARGET_DIR:-$ROOT/.target}/release/liblivenet.so"
 ENDPOINT="$LIVE_BIND:$LIVE_PORT"
 
@@ -36,8 +36,10 @@ Environment variables:
   NINFER_MODEL    the ID of the model there. Default: qwen4-35b-a3b
   NINFER_API_KEY  the server's API key, if it has one
   LIVE_PORT       the port for clients. Default: 9000
-  LIVE_BIND       the address for clients. Default: 127.0.0.1, only this machine
-  LIVE_OPTIONS    session options as JSON, for example '{"dump":false}'
+  LIVE_BIND       the address for clients. Default: 192.168.0.125, this machine's LAN address
+                  (Windows client connects here; set 127.0.0.1 to keep it local-only)
+  LIVE_OPTIONS    session options as JSON, for example '{"dump":false}' or '{"reflect_every":5}'
+                  (reflect_every: every N actions taken, the next turn thinks at length first; 0/off)
   LIVE_RUN        the folder for the endpoint and the logs. Default: live/.run
 EOF
 }

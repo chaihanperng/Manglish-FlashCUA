@@ -10,5 +10,7 @@ PIXELS = (
 PLAIN = "After each screenshot answer with exactly one RIL program between « and » and nothing else. Think in a few words about what to do, not about where: positions are written directly into the program, never worked out or mentioned in your thoughts."
 WORDS = "After each screenshot first write one short sentence, at most twelve words: whether the newest screenshot shows the effect of your last action, and what comes next. Then exactly one RIL program between « and ». No Markdown."
 NOTHING = ' Your last answer had no program in « », so nothing was carried out. If you have finished: «done!"what you did or found"».'
+STRAY = 'a quoted string held a raw » — write it as \u00bb, and « as \u00ab'
+LEAK = 'a think marker leaked into your answer — the part after it is your monologue, not the program'
 
 COLLAPSED = "This screenshot has been collapsed."

@@ -57,11 +57,22 @@ SHARED_MEMORY = Path("/dev/shm")
 # type! must not take an empty string. The model sometimes leaves out the quotes, as in
 # type!A1:G2001. When it was held to a quote there, it closed the quote at once, typed nothing and
 # tried the same again.
-PLAIN = r'[^"\\«»\x00-\x1f]'
+#
+# PLAIN is every printable ASCII character but " and \, written out as ranges. A negative class
+# [^...] does not work here: xgrammar clamps bytes above 127 in one to 127, so the « and » it was
+# meant to keep out were allowed through, and a raw » inside a typed string reached the screen
+# (ninfer logs: "Negative Character class contains byte greater than 127, clamping to 127").
+# CJK adds Han characters and CJK/fullwidth punctuation as a positive class, so a Chinese answer,
+# done! text or SPOKEN line can be written directly (2026-12-29: with ASCII-only strings the model
+# answered in English under this grammar, whatever prompt.txt said — writing Chinese meant
+# escaping every character as \uXXXX). Text outside PLAIN and CJK still goes in as a \uXXXX escape,
+# which RIL reads back as the character.
+PLAIN = r'[\x20-\x21\x23-\x5B\x5D-\x7E]'
 if sys.platform == "win32":
     # The bundled XGrammar compiles negated classes against ASCII only. Spell
     # out the permitted Unicode scalar values so « and » stay delimiters.
     PLAIN = r'[\x20-\x21\x23-\x5b\x5d-\u00aa\u00ac-\u00ba\u00bc-\ud7ff\ue000-\U0010ffff]'
+CJK = r'[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]'    # Han, CJK punctuation 、。「」, fullwidth ，！？
 ESCAPE = r'"\\" (["\\/ntr] | "u" [0-9a-fA-F]{4})'
 GRAMMAR = r'''
 root ::= "«" event "»"
@@ -73,7 +84,7 @@ scroll ::= "scroll!" "-"? [0-9]{1,2} ("," xy)? held?
 press ::= ("key!" | "keydown!") keys
 keyup ::= "keyup!" keys?
 button ::= ("mousedown!" | "mouseup!") (xy held?)?
-words ::= "type!" "\"" (PLAIN | ESCAPE) rest | "answer!" string
+words ::= "type!" "\"" (PLAIN | CJK | ESCAPE) rest | "answer!" string
 end ::= ("done!" | "fail!") string?
 note ::= "note!" xy "," string
 xy ::= [0-9]{1,4} "," [0-9]{1,4}
@@ -81,8 +92,8 @@ held ::= ",(" keys ","? ")"
 keys ::= key ("," key)*
 key ::= [a-zA-Z_] [a-zA-Z0-9_]* | string
 string ::= "\"" rest
-rest ::= PLAIN* (ESCAPE PLAIN*)* "\""
-'''.strip().replace("PLAIN", PLAIN).replace("ESCAPE", ESCAPE)
+rest ::= (PLAIN | CJK)* (ESCAPE (PLAIN | CJK)*)* "\""
+'''.strip().replace("PLAIN", PLAIN).replace("CJK", CJK).replace("ESCAPE", ESCAPE)
 
 
 class NinferError(RuntimeError):
@@ -373,6 +384,7 @@ class Engine:
                     num_cached_tokens=answer.cached_tokens,
                     prompt_tokens=answer.prompt_tokens,
                     answer_tokens=answer.answer_tokens,
+                    thought=answer.thinking,
                 )
                 history = []
                 if answer.finished:
@@ -560,7 +572,7 @@ class Session(session.Session):
         try:
             await super().prime(f)
         except (NinferError, aiohttp.ClientError, TimeoutError) as error:
-            # If ninfer is really gone, the next turn will say so.
+            # If ninfer is really gone, the next turn will say it.
             print(f"picture {f.n} was not read ahead: {error}", flush=True)
 
     def _cut(self):

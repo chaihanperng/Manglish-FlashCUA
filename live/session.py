@@ -14,8 +14,9 @@ import zlib
 from collections import OrderedDict
 
 import models
+import memory
 import wire
-from models.common import NOTHING
+from models.common import NOTHING, STRAY, LEAK
 
 now = lambda: time.perf_counter() * 1e3
 
@@ -29,6 +30,27 @@ KEEP = (120, 240)       # screenshots in the context: at 240 all but 120 are col
 OPEN, CLOSE = "「『《〈", "」』》〉"
 EVENTS = ("click", "right", "middle", "double", "triple", "move", "drag", "scroll", "key", "keydown", "keyup", "mousedown", "mouseup", "type", "answer", "pause", "noop", "done", "fail", "point", "note", "mark", "arrow", "clear")
 DRAW = ("point", "note", "mark", "arrow", "clear")             # on top of the screen, for the user (the Mac's overlay); not in the screenshots
+
+# Every reflect_every actions, the next turn carries this instead of plain words: the model then
+# thinks at length (its thought is free text, kept in the history and shown in the report) before
+# acting. It overrides the "a few words" habit of the system prompt for that one turn.
+REFLECT = ("(Reflection: {} actions have passed since your last reflection. This turn, think at length "
+           "instead of a few words — where the task stands, what those actions achieved, what worked and "
+           "what did not, whether you are circling, and your plan for the next steps — then act.)")
+
+# Option "resume" (a past run's folder, or its events.jsonl): the history is seeded from that run's
+# recorded turns, as text without their screenshots. This turn carries it instead of plain words.
+RESUME_NOTE = ("(You are resuming a session that was stopped earlier. The history before this message is what "
+               "you did in it — the task, your thoughts and your actions, in order — kept as text, without its "
+               "screenshots. The screen you see now is the current state, which may have changed since then. "
+               "Continue the task from here.)")
+
+# Options "recent" (how many of the latest finished runs to seed, default 3, 0/off) and "memory"
+# (the memory file's path; false/0 turns the system-prompt memory off): like resume, but the seed is
+# only each run's task and output text — the commands and what they produced — not their thoughts.
+RECENT_NOTE = ("(The history before this message is what earlier sessions on this computer did, run by run: "
+               "each one's task and the output it ended with, as text, without their screenshots. The screen "
+               "you see now is the current state. Use this to understand what the user's follow-up refers to.)")
 
 
 LOOK = ("noop", "pause", "wait")
@@ -45,11 +67,45 @@ def program(answer, over, one=False):
     """-> the answer with its programs in « », and whether it ends here. The same program in other brackets is still one, and so is a line that begins with an event; what is inside
     strings stays as it is. One answer, one program: what follows the first is for the next screenshot. A program ends where it wants to wait or look, and after something that is no event: what follows was meant for a later screen, or builds on what was not done.
     Called again and again while the answer grows: what it has returned once never changes, so what cannot be judged yet is held back."""
+    program.rescued = False                                                                   # set below when a raw » inside a string had to be escaped; session.py tells the model
     def event(rest):                                                                    # does an event begin here? None: cannot be told yet
         m = re.match(r"[ \t]*([a-z]*)(!?)", rest); name = m[1]
         if m[2]: return name in EVENTS
         return None if not over and m.end() == len(rest) and any(e.startswith(name) for e in EVENTS) else False
-    out, inside, quoted, line, k, forgot, slashed, marks = [], "", False, True, 0, False, False, 0                               # inside: "" no, "«" in brackets, "-" a line without any
+    def ends_at(rest):                                                                  # ends the program here? None: cannot be told yet
+        c = rest[:1]
+        if c == "": return True if over else None
+        if c == "»" or c in CLOSE: return True
+        if c == ">": return event(rest[1:])
+        return False
+    def ansi_tail(rest):                                                                # a type string ending in the model's shell-style "$'\n'" instead of RIL's \n
+        p = n = 0
+        while True:
+            tail = rest[p:]; hit = next((u for u in ANSI_UNITS if tail.startswith(u)), "")
+            if hit:
+                if not over and tail == hit and any(w.startswith(hit) and len(w) > len(hit) for w in ANSI_UNITS): return None
+                p += len(hit); n += 1; continue
+            if not over and tail and any(u.startswith(tail) for u in ANSI_UNITS): return None
+            break
+        if not n: return False
+        if p == len(rest): return None if not over else False
+        if rest[p] != '"': return False
+        e = ends_at(rest[p + 1:])
+        return (p, True) if e else (None if e is None else False)
+    ANSI_UNITS = sorted({pre + "$'\\n" + apos + suf for pre in ("", '\\"') for apos in ("", "'") for suf in ("", '\\"')}, key=len, reverse=True)
+    def spoken_double(rest):                                                            # a double-escaped newline before SPOKEN: "\\nSPOKEN:" (literal backslash-n) — meant as a real line break
+        if rest.startswith("\\\\n"):
+            j = 3
+            while j < len(rest) and rest[j] in " \t": j += 1
+            word, k = "SPOKEN", 0
+            while j < len(rest) and k < len(word) and rest[j].upper() == word[k]: j += 1; k += 1
+            if k == len(word):
+                while j < len(rest) and rest[j] in " \t": j += 1
+                if j < len(rest): return rest[j] == ":"
+                return None if not over else False
+            return None if j == len(rest) and not over else False
+        return None if not over and "\\\\n".startswith(rest) else False
+    out, inside, quoted, line, k, forgot, slashed, marks, lits = [], "", False, True, 0, False, False, 0, 0             # inside: "" no, "«" in brackets, "-" a line without any; lits: literal \" quotes in this string
     begins = first = last = False                                                       # an event begins here; it is the program's first; it is the last one that counts
     while k < len(answer):
         ch = answer[k]
@@ -70,14 +126,40 @@ def program(answer, over, one=False):
                 if e: inside = "«" if ch in OPEN else "<" if mark else "-"; begins = first = True; out.append("«"); k += len(mark); continue
             line = ch == "\n" or (line and ch.isspace())
         elif quoted:
+            if ch == "$" or (ch == "\\" and answer[k + 1:k + 2] == '"'):
+                t = ansi_tail(answer[k:])
+                if t is None: break
+                if t:
+                    out.append("\\n"); k += t[0]; continue                            # (the dollar expression was meant as one newline: Enter)
             if ch == "\\":
                 if k + 1 == len(answer) and not over: break
-                if slashed and answer[k + 1:k + 2] == '"': out.append('"'); quoted = slashed = False; k += 2; continue
+                if answer[k + 1:k + 2] == '"':
+                    if slashed:
+                        out.append('"'); quoted = slashed = False; k += 2; continue
+                    if k + 2 == len(answer) and not over: break
+                    after = answer[k + 2:k + 3]
+                    # type!"text\n\"» — the model escaped the closing quote instead of writing it: it closes the string, not part of the text
+                    end = ends_at(answer[k + 2:])
+                    if end is None: break
+                    if end and lits % 2 == 0:
+                        out.append('"'); quoted = False; k += 2; continue
+                    # type!"text\""» — an escaped quote right before the closing quote: a stray backslash (history writes this form back to the model), unless it balances a literal quote in the text
+                    if after == '"' and lits % 2 == 0:
+                        end2 = ends_at(answer[k + 3:])
+                        if end2 is None: break
+                        if end2:
+                            k += 2; continue                                  # drop the stray \"; the next " closes the string
+                    out.append(answer[k:k + 2]); lits += 1; k += 2; continue
+                if answer[k + 1:k + 2] == "\\":
+                    s = spoken_double(answer[k:])
+                    if s is None: break
+                    if s:
+                        out.append("\\n"); k += 3; continue                         # (the model double-escaped the newline before SPOKEN:)
                 out.append(answer[k:k + 2]); k += 2; continue
             if ch == "«": marks += 1; out.append("\\u00ab"); k += 1; continue               # quotation marks of the text itself, « so » or »so«: passed on in RIL's own way of writing them
             if ch == "»":
                 if not marks and k + 1 == len(answer) and not over: break
-                if marks or answer[k + 1:k + 2] not in ("", ">", "\n", "«", "<"): marks = max(0, marks - 1); out.append("\\u00bb"); k += 1; continue
+                if marks or answer[k + 1:k + 2] not in ("", ">", "\n", "«", "<"): program.rescued = program.rescued or not marks; marks = max(0, marks - 1); out.append("\\u00bb"); k += 1; continue   # a » on its own (marks 0): the model wrote it raw, garbage follows often enough to say so
                 out.append('"»'); return "".join(out), True                               # else the closing quote was forgotten (one typed text in ten, once)
             if ch == ">":                                                               # the same before the next event: type!"text>key!return
                 e = event(answer[k + 1:])
@@ -88,10 +170,10 @@ def program(answer, over, one=False):
             if k + 1 == len(answer):
                 if not over: break
                 k += 1; continue
-            out.append('"'); quoted = slashed = True; marks = 0; k += 2; continue
+            out.append('"'); quoted = slashed = True; marks = lits = 0; k += 2; continue
         elif ch == '"':
             if forgot and answer[k - 1] not in "!,": k += 1; continue                     # (there it is, too late)
-            quoted = True; marks = 0
+            quoted = True; marks = lits = 0
         elif ch == "!" and (answer[k - 1].isdigit() or answer[k - 1] in '")'): k += 1; continue        # click!10,20! - a stray one after the values; it never means anything there
         elif ch == ">":
             if last or one: out.append("»"); return "".join(out), True                  # one: only one event at a time (the user's rule, 2026-12-17)
@@ -128,6 +210,7 @@ class Context:
         self._words = functools.lru_cache(maxsize=4096)(self._encode_words)
         self.format, self.words, self.effort = format, words, effort
         self.lead = "" if words or effort != "off" else "«"
+        self.stray = False                                                                     # this turn's answer held a think marker (action()); told to the model below
         self.htail = None
         self.style = models.PROFILES.get(format, models.qwen)
         self.style.start(self, system, role)
@@ -157,9 +240,22 @@ class Context:
 
     def action(self, text, finished, one):
         answer = self.answer(text)
+        m = re.search(r"<\/?think", answer)
+        cut = m is not None
+        if cut:
+            # A think marker inside the answer: the model's reasoning leaked past its boundary, and
+            # what follows is its monologue, not the program — typed, it breaks the action and the
+            # model spirals (2026-12-29). Hold back everything from the marker on, and say so
+            # (self.stray). A program that was already complete before the marker is kept; one the
+            # marker cut in half is dropped whole — there is nothing safe to type in it, and the
+            # model retries on the next screenshot.
+            self.stray = True
+            answer = answer[:m.start()]
         if self.normalize:
             answer = self.normalize(self, answer, finished)
-        return program(answer, finished, one)
+        prog, ends = program(answer, finished, one)
+        if cut and not ends: return "", True
+        return prog, ends
 
     def pic(self, i, small_all=False):
         """the screenshot of turn i as the history shows it: small before `full_from` (the batch size is full_keep), full after"""
@@ -191,6 +287,9 @@ class Session:
         self.latest = None; self.used = -1; self.said = []; self.wake = asyncio.Event(); self.closed = False; self.resting = True; self.prose = 0; self.hold = 0.0
         self.acts = []; self.n = 0; self.name = f"live{time.time_ns():x}"; self.pix = None; self.log = []; self.nreq = 0; self.next = None; self.settle = float(o.get("settle_ms", 0))
         self.base = (0, 0.0); self.errors = {}; self.dumping = []; self.ahead_done = None; self.shrunk = None; self.gaps = []; self.prime_ms = 60.0; self.last_end = 0.0
+        self.reflect_every = int(o.get("reflect_every", 0) or 0)                              # every N actions taken, the next turn reflects first (0: off)
+        self._th, self._th_n = None, 0                                                       # thinking tokens told to the client (th: True while the thought runs)
+        self.moves, self.next_reflect, self.reflect_now = 0, self.reflect_every, False
         if id(self.ctx.tok) not in DUMP_TOK: import copy; DUMP_TOK[id(self.ctx.tok)] = copy.deepcopy(self.ctx.tok)     # (the dump decodes in a thread: a tokenizer of its own)
         self.pressed = []                                                                  # what keydown! and mousedown! hold down now, for the screenshots to say
         self.done_at = OrderedDict()  # action number -> completion time on the client's clock
@@ -198,6 +297,7 @@ class Session:
         self.need, self.need_at, self.after = 0, 0.0, bool(o.get("after_action", True))   # after_action: P waits for a frame taken after the last action was carried out
         self.since = None                                                                  # the action the elapsed time counts from, while the newest answers had no program (else: need)
         self._settings(); self.film, self.lost, self.have, self.resyncs = None, False, wire.NONE, 0; self.primed = -1; self.early = []; self.busy, self.held = False, None; self.view = 0
+        if self.o.get("resume"): self._resume(self.o["resume"])                            # (a resume in options.json seeds the history before anything else)
         self.sentences = []; threading.Thread(target=self._receive, daemon=True).start()
 
     @classmethod
@@ -245,6 +345,59 @@ class Session:
         if self.small:
             self.frames.tokens(*self.small)
 
+    def _resume(self, seed):
+        """Option "resume": seed the history from a past run's events.jsonl — its turns as text, without
+        their screenshots. Called after the context is started (a restart clears it) and before the first
+        turn, so the model continues from that history; the first live screenshot is its first look at the
+        screen since. A note turn says what happened, so the model does not read the seam as a new task."""
+        p = str(seed).rstrip("/")
+        p = p if p.endswith(".jsonl") else p + "/events.jsonl"
+        try: lines = open(p, encoding="utf-8").read().splitlines()
+        except OSError as e:
+            self.link.send(wire.LOG, wire.ctrl(error=f"resume: cannot read {p}: {e}")); return
+        c, made = self.ctx, 0
+        for line in lines:
+            if not line.strip(): continue
+            try: e = json.loads(line)
+            except ValueError: continue
+            if e.get("kind") != "turn": continue
+            say, thought, text = e.get("say") or "", (e.get("thought") or "").strip(), e.get("text") or ""
+            body = (thought + c.mark + " " if thought and c.effort != "off" else "") + text
+            # Encoded like a real answer (qwen.reply does the same): one text piece here, token ids elsewhere.
+            c.turns.append(Turn(None, say, c.enc(body) + [c.end] if body else [c.end], e.get("stamp") or ""))
+            made += 1
+        if not made:
+            self.link.send(wire.LOG, wire.ctrl(error=f"resume: {p} has no turns")); return
+        c.turns.append(Turn(None, RESUME_NOTE, [], ""))                                  # (the task's words arrive next, as ever: they start the first turn)
+        self.link.send(wire.LOG, wire.ctrl(resumed=dict(seed=str(seed), turns=made)))
+
+    def _seed_recent(self, n):
+        """Options "recent": seed the last n finished runs — each one's task and output text only,
+        without their thoughts or screenshots — so a follow-up command knows what was inherited into
+        it. Newest first; the resumed run itself is skipped (its full history is already there)."""
+        import json as _json
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent / "site" / "panel"
+        skip = str(self.o.get("resume") or "").rstrip("/")
+        runs = []
+        try: dirs = sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.name, reverse=True)
+        except OSError: dirs = []
+        for d in dirs:
+            if len(runs) >= n: break
+            if skip and str(d) == skip: continue
+            try: r = _json.loads((d / "run.json").read_text(encoding="utf-8"))       # (no run.json: still running or broken — skip)
+            except (OSError, ValueError): continue
+            task = " ".join(str(r.get("task") or "").split())[:200]
+            text = " ".join(str(r.get("text") or "").split())[:600]
+            runs.append((r.get("started") or d.name, task, r.get("status") or "?", text))
+        if not runs: return
+        c = self.ctx
+        for when, task, status, text in runs:
+            body = f"[Earlier session {when}]\nTask: {task}\nEnded: {status}\nOutput: {text or '(none)'}"
+            c.turns.append(Turn(None, "", c.enc(body) + [c.end], ""))
+        c.turns.append(Turn(None, RECENT_NOTE, [], ""))
+        self.link.send(wire.LOG, wire.ctrl(recent_seeded=dict(runs=len(runs), dirs=[d.name for d in dirs[:len(runs)]])))
+
     def _settings(self):
         o, model = self.o, self.frames.model
         self._history_settings(models.PROFILES[model].SHOTS)
@@ -254,6 +407,9 @@ class Session:
         self.sample = {**models.PROFILES[model].SAMPLING, **o.get("sampling", {})}
         t = self.ctx.enc("<tool_call>")
         self.never = {t[0]: -100.0} if len(t) == 1 and o.get("ban", True) else None
+        mem = o.get("memory", True)                                                            # (the memory file goes into the system prompt; false/0 turns it off)
+        if mem and not o.get("system"):
+            o = {**o, "system": models.PROMPT_PATH.read_text().strip() + memory.block(mem if isinstance(mem, str) else None)}
         self.units = models.configure(self.ctx, model, o)
         self.link.send(wire.LOG, wire.ctrl(units=self.units))
 
@@ -355,6 +511,9 @@ class Session:
                 oldest = next(k for k in self.done_at if k != keep)
                 del self.done_at[oldest]
         if "options" in m: self.o.update(m["options"]); self._settings()
+        if "resume" in m and not self.ctx.turns: self._resume(m["resume"])                # (after the options: a restart of the context clears its history)
+        elif not self.ctx.turns and int(self.o.get("recent", 3) or 0):                     # (no resume: seed the last runs' tasks and outputs instead — once, before the first turn)
+            self._seed_recent(int(self.o.get("recent", 3))); self.o["recent"] = 0          # (the 0 keeps later option messages from seeding again)
         if "settle_ms" in m: self.settle = float(m["settle_ms"])
         self.wake.set()
 
@@ -463,6 +622,10 @@ class Session:
 
     async def turn(self, f):
         c = self.ctx; say = " ".join(self.said); heard = list(self.sentences); self.said.clear(); self.sentences.clear(); self.stopped = False
+        if self.reflect_every and getattr(self.ctx, "effort", "off") != "off" and self.moves >= self.next_reflect:
+            # Reflection due: this turn thinks at length before its action. The instruction goes in
+            # with the words, so the history keeps it, and a redo that picks up new speech keeps it too.
+            say = REFLECT.format(self.reflect_every) + (" " + say if say else ""); self.reflect_now = True; self.next_reflect += self.reflect_every
         if f is not None: self.used = f.n
         small = None
         if f is not None and self.small and f.item is not None:
@@ -492,6 +655,10 @@ class Session:
                 toks.extend(out.token_ids)
                 act[3], ends = c.action(text, out.finished, self.one)
                 act[2] = out.finished; self._send()
+                th = getattr(out, "thought", None)                                           # (live thinking tokens for the client's display: the count while the thought runs, 0 when it ends)
+                if th is not None and c.effort != "off" and (th != self._th or (out.answer_tokens or 0) - self._th_n >= 8):
+                    self._th, self._th_n = th, out.answer_tokens or 0
+                    self.link.send(wire.LOG, wire.ctrl(thinking=self._th_n if th else 0))
                 if self.stopped or ends: break
             await gen.aclose()
             if not again: break
@@ -505,8 +672,11 @@ class Session:
         made = len(toks) if out.answer_tokens is None else out.answer_tokens
         thought, toks = c.style.reply(c, act[3], thought, c.answer(text), toks)
         if "«" not in act[3]: self.errors.setdefault(self.n, []).append(NOTHING)
+        if getattr(program, "rescued", False): self.errors.setdefault(self.n, []).append(STRAY)   # (a raw » in a string: the grammar should have kept it out; say so, or the model repeats it)
+        if getattr(c, "stray", False): self.errors.setdefault(self.n, []).append(LEAK); c.stray = False   # (reasoning leaked into the answer: held back from the marker on, or dropped whole if it cut the program in half; the model is told)
         idle = body == "noop!»"; evs = re.findall(r'(?:^|>)\s*([a-z]+)!((?:"[^"]*"|[^>»"])*)', body)
         draw = bool(evs) and all(n in DRAW for n, _ in evs)                                 # (drawings change nothing in the screenshots: no waiting for them)
+        if not idle: self.moves += 1                                                        # (a move: an action or a drawing; a noop wait is not one)
         self._track_held("«" + body)
         if not idle and not draw:
             # The next frame still waits for this answer's acknowledgment. Only
@@ -517,7 +687,8 @@ class Session:
         if not idle or say or self.keep_waits: c.turns.append(Turn(f, say, toks, stamp, await small if small else None))   # a wait stays too (what it saw while waiting is remembered); the screenshot in it from now on small
         if re.search(r"(^|[>«])(done|fail|answer)!", "«" + body): self.resting = not self.said
         self.hold = t_end + (0 if idle else self.settle)                               # (a pause!, should one come, holds nothing up: the next picture is there in a moment anyway)
-        rec = dict(start=t_turn, cached=cached, cut=c.cut, est=c.length(), n=self.n, frame=f.n if f else None, t_cap=f.t if f else None, got=f.at if f else None, v=getattr(f, "v", None), p=t_p, first=t_first, end=t_end, text=act[3], thought=thought, tokens=made, prompt=len(ids) if out.prompt_tokens is None else out.prompt_tokens, say=say, stamp=stamp, heard=heard, redo=redo, rtt=self.link.rtt())
+        rec = dict(start=t_turn, cached=cached, cut=c.cut, est=c.length(), n=self.n, frame=f.n if f else None, t_cap=f.t if f else None, got=f.at if f else None, v=getattr(f, "v", None), p=t_p, first=t_first, end=t_end, text=act[3], thought=thought, tokens=made, prompt=len(ids) if out.prompt_tokens is None else out.prompt_tokens, say=say, stamp=stamp, heard=heard, redo=redo, reflect=self.reflect_now, rtt=self.link.rtt())
+        self.reflect_now = False
         if self.o.get("dump", True): self.dumping.append(self.loop.run_in_executor(None, lambda r=rec, ids=ids, f=f: r.update(self._dump(ids, f))))     # (beside the loop; the session waits for it at its end)
         self.log.append(rec); self.link.send(wire.LOG, wire.ctrl(turn={k: v for k, v in rec.items() if k not in ("jpg", "asked")}))
 

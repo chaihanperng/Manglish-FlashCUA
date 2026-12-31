@@ -11,6 +11,8 @@ MODULES = (
     "models.glimmer",
     "models.deepseek",
     "models",
+    "memory",
+    "backends",
     "session",
 )
 COMPACT_MODULES = ("deepseek.mac_policy", "deepseek.compact_dsml", "deepseek.live_session")

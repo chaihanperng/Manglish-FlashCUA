@@ -6,6 +6,7 @@ from . import deepseek, glimmer, inkling, qwen
 from .common import GRID, PIXELS, PLAIN, TIME, TIME_PATIENT, UNTIMED, WORDS
 
 PROFILES = {"qwen4": qwen, "glimmer": glimmer, "inkling": inkling, "deepseek": deepseek}
+PROMPT_PATH = Path(__file__).parents[1] / "prompt.txt"      # the system prompt's template (live/prompt.txt)
 
 
 def detect(vocab):
@@ -33,7 +34,7 @@ def coordinates(model, options):
 
 def configure(ctx, model, options):
     (w, h), units = coordinates(model, options)
-    system = options.get("system") or (Path(__file__).parents[1] / "prompt.txt").read_text(encoding="utf-8").strip()
+    system = options.get("system") or PROMPT_PATH.read_text(encoding="utf-8").strip()
     words = bool(options.get("words", False))
     hint = TIME_PATIENT if model in ("inkling", "deepseek") else TIME
     system = system.replace("{FORM}", WORDS if words else PLAIN)

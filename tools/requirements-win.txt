@@ -1,0 +1,12 @@
+# Python 3.12 x64, Windows. The client side only (panel, dictation, voice) — the model stays on the
+# Linux machine; ASR and TTS run LOCALLY on Windows (see requirements-win-asr.txt and the handoff).
+# Mirror of requirements-ninfer.txt: python-xlib dropped (X11), sounddevice added (mic + playback,
+# replacing arecord/aplay), piper-tts[zh] added (local TTS; the [zh] extra is REQUIRED for the Mandarin
+# voice — it pulls g2pw, transformers, sentence-stream, unicode-rbnf). No torch needed for TTS.
+# tkinter comes with the python.org installer — tick "tcl/tk and IDLE" when installing.
+numpy==2.3.5
+pillow==13.0.0
+aiohttp==3.14.5
+mss==10.2.0
+sounddevice
+piper-tts[zh]==1.9.3

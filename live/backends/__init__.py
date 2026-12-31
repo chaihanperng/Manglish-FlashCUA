@@ -15,6 +15,7 @@ class Delta:
     num_cached_tokens: int | None = None
     prompt_tokens: int | None = None
     answer_tokens: int | None = None
+    thought: bool | None = None    # this increment is still inside the model's reasoning (None: the backend does not say)
 
 
 def load(name):

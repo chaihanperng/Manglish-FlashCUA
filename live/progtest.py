@@ -24,6 +24,14 @@ T = [("「click!467,763」", "«click!467,763»"), ("click!1,2", "«click!1,2»"
      ('<key!cmd,space>wait!1>type!"x">', "«key!cmd,space»"), ("<noop!>", "«noop!»"), ('«type!"Il a dit « bonjour » et il est parti.">key!return»', '«type!"Il a dit \\u00ab bonjour \\u00bb et il est parti.">key!return»'), ('«type!"«Привет», сказал он."»', '«type!"\\u00abПривет\\u00bb, сказал он."»'), ('«type!"Er sagte »ja« und ging."»', '«type!"Er sagte \\u00bbja\\u00ab und ging."»'),
      ('«type!"ohne »Ende«">key!return»', '«type!"ohne \\u00bbEnde\\u00ab">key!return»'), ('«type!"sheets,»>key!Return>type!"x"»', '«type!"sheets,"»'), ('«type!"« offen»', '«type!"\\u00ab offen\\u00bb"»'), ('«answer!\\"It is open\\">done!»', '«answer!"It is open">done!»'), ('«type!\\"abc»', '«type!"abc"»'), ('«click!280,73>type!"flights.google.com>key!return»', '«click!280,73>type!"flights.google.com">key!return»'), ('«type!"a»', '«type!"a"»'), ('«type!"wikipedia.org>key!return"»', '«type!"wikipedia.org">key!return»'),
      ('«type!"5 > 3 and a>b">key!return»', '«type!"5 > 3 and a>b">key!return»'), ('«type!"x>key!"+">click!1,2»', '«type!"x">key!"+">click!1,2»'), ('«type!"say \\"hi\\">key!return»', '«type!"say \\"hi\\"">key!return»'), ('«type!"two\nlines»', '«type!"two\nlines"»'), ('«type!"abc', '«type!"abc"»'), ("«click!1,2", "«click!1,2»"),
+     ('«type!"lsblk -o X\\n\\"»', '«type!"lsblk -o X\\n"»'), ('«type!"lsblk -o X\\n\\""»', '«type!"lsblk -o X\\n"»'), ('«type!"fuser -vm /data\\""»', '«type!"fuser -vm /data"»'),
+     ('«type!"echo \\"hi\\""»', '«type!"echo \\"hi\\""»'), ('«type!"\\"hello\\""»', '«type!"\\"hello\\""»'), ('«type!"cmd\\n\\">key!return»', '«type!"cmd\\n">key!return»'),
+     ("«type!\"echo \\\"hi\\\"\\\"$'\\n'\\\"\"»", "«type!\"echo \\\"hi\\\"\\n\"»"),
+     ("«type!\"opencode run '调研'\\\"$'\\n'\\\"$'\\n'\"»", "«type!\"opencode run '调研'\\n\"»"),
+     ("«type!\"'\\\"$'\\n\\\"\"»", "«type!\"'\\n\"»"),
+     ("«type!\"x$'\\n'y\">key!return»", "«type!\"x$'\\n'y\">key!return»"),
+     ("«answer!\"ok\\\\nSPOKEN: 好\"»", "«answer!\"ok\\nSPOKEN: 好\"»"),
+     ("«done!\"ok\\\\nSPOKEN: 好\"»", "«done!\"ok\\nSPOKEN: 好\"»"),
      ('«answer!"It is open.>done!»', '«answer!"It is open.">done!»'), ('«type!"a\\u00bb b"»', '«type!"a\\u00bb b"»'), ('<key!cmd,space>\n<type!"chrome">\n<noop!>', "«key!cmd,space»"), ("«click!7,1»</think>«click!7,1»", "«click!7,1»"), ('<type!"a > b">key!return>', '«type!"a > b">key!return»'), ("a < b and done!", "a < b and done!")]
 bad = 0
 def grow(a, seed):

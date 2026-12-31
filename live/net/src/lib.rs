@@ -245,6 +245,7 @@ pub unsafe fn take_socket(handle: SocketHandle) -> UdpSocket {
 #[repr(C)]
 pub struct LnInfo { pub kind: u32, pub id: u32, pub len: u64, pub took_us: u64 }
 /// # Safety: `fd` is a bound UDP socket given away by the caller; `peer` is "ip:port".
+#[cfg(unix)]
 #[no_mangle]
 pub unsafe extern "C" fn ln_open(fd: SocketHandle, peer: *const std::ffi::c_char, server: i32) -> *mut Link {
     let Ok(Ok(p)) = std::ffi::CStr::from_ptr(peer).to_str().map(|s| s.parse()) else { return std::ptr::null_mut() };

@@ -1,0 +1,11 @@
+# Python 3.12 x64, Windows — the LOCAL ASR daemon (asr/x2/funasr_server.py, SenseVoice on CPU).
+# Install into the same .venv as requirements-win.txt (one environment, fewer moving parts).
+# On Windows `pip install torch` gives the CPU build from PyPI — no index-url needed.
+# Proven combo on the 125 machine (same code): funasr 1.5.0 + torch 2.16.0+cpu + Python 3.12.
+# Unpinned on purpose: let pip resolve; if funasr ever breaks, pin to those versions.
+# The model itself (~900 MB) is NOT here: funasr downloads it from ModelScope on first use
+# (SENSEVOICE_MODEL=iic/SenseVoiceSmall), or copy the folder from 125 and point SENSEVOICE_MODEL at it.
+funasr
+torch
+torchaudio
+modelscope

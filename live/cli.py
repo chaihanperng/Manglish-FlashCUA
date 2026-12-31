@@ -74,6 +74,7 @@ class Run:
         self.a, self.task, self.out, self.desk, self.hands = a, task, out, desk, hands; (out / "frames").mkdir(parents=True, exist_ok=True)
         self.t0 = time.perf_counter(); self.wall0 = time.time(); self.ev = open(out / "events.jsonl", "w"); self.evl = threading.Lock()
         self.acts, self.order, self.acted, self.units = {}, 1, 0, None; self.over = threading.Event(); self.result = None; self.resync = False
+        self.thinking = 0                                                       # thinking tokens of the answer being streamed (the server counts them)
         self.saver = ThreadPoolExecutor(2); self.rtt, self.stats = None, dict(frames=0, changed=0, bytes=0, skipped=0, steps=0, errors=0)
         self.saved = []
         self.turn_log_until = 0
@@ -85,6 +86,7 @@ class Run:
         self.workers = []
         if hands:
             hands.on_error = lambda error: self.finish("input error", str(error))
+        self.stop_word = threading.Event(); self.pause_rel = threading.Event(); self.paused = False   # voice pause: stop_word set → hold at the next checkpoint; pause_rel → carry on; paused: what the panel reads
 
     def ms(self, t=None): return ((time.perf_counter() if t is None else t) - self.t0) * 1e3
 
@@ -152,6 +154,7 @@ class Run:
             elif "resync" in d: self.resync = True; self.log("resync", **d)
             elif "stuck" in d: self.log("stuck", **d); self.finish("stuck")
             elif "error" in d: self.log("server", **d); self.finish("server error", str(d["error"]))
+            elif "thinking" in d: self.thinking = d["thinking"]                            # (live thinking-token count for a display; too chatty for events.jsonl)
             else: self.log("server", **d)
 
     def on_turn(self, turn):
@@ -280,6 +283,21 @@ class Run:
                 if self.over.wait(max(0, self.drawn - time.perf_counter())): break
                 if not self.capturing(): continue
                 if time.perf_counter() > self.deadline: self.finish("timeout"); break
+                if self.stop_word.is_set():                                   # a "stop" word: hold right here, mid-action…
+                    if self.hands: self.hands.hold.set()                      # (the step in flight finishes; the ones queued wait)
+                    self.paused = True                                        # the panel reads this to show what to say to resume
+                    self.log("pause", acts=len(self.acts))
+                    t_held = time.perf_counter()
+                    while not self.over.is_set() and not self.pause_rel.wait(0.1):
+                        pass                                                  # …until the user says "continue" — or the run is stopped underneath
+                    if self.hands: self.hands.hold.clear()
+                    self.stop_word.clear(); self.pause_rel.clear()            # the next words start a fresh pause
+                    self.paused = False
+                    if self.result is not None: break                         # stopped while held: respect that
+                    self.deadline += time.perf_counter() - t_held              # held time is not task time
+                    self.resync = True                                        # a full frame goes up: the desktop may have moved while frozen
+                    self.kick.set()                                           # the loop sends it on at once
+                    continue
                 if self.link.waiting(): self.stats["skipped"] += 1; self.log("skip"); continue        # (the last picture is still leaving; the next one carries its changes)
                 # A step can finish while we capture, resize or encode. Only
                 # acknowledge actions already complete when this look started.
@@ -379,7 +397,13 @@ class Run:
             r.update(capture=self.desk.backend, capture_fallback=self.desk.fallback)
         if self.local:
             r.update(transport="local", pen_taps=getattr(self.hands, "taps", 0))
-        (self.out / "run.json").write_text(json.dumps(r, indent=1)); report(self.out, r, list(self.saved)); return r
+        if getattr(self, "resume_from", None): r["resume"] = self.resume_from            # (this run continued that one: its history seeded the session)
+        (self.out / "run.json").write_text(json.dumps(r, indent=1)); report(self.out, r, list(self.saved))
+        try:                                                                              # (the memory file: this run's task and output, for the next session to inherit)
+            import memory
+            memory.append_episode(r.get("task"), r.get("status"), r.get("text"))
+        except Exception: pass
+        return r
 
 
 # ---- the page of a run
@@ -439,13 +463,15 @@ def report(out, r, frames):
         lat = f"{e['first'] - tf:.0f} / {e['last'] - tf:.0f}" if tf is not None else ""; done = f"{carried[n] - tf:.0f}" if n in carried and tf is not None else ""
         st = "<br>".join(html.escape(f"{s['step'][1] + '!' + ','.join(s['step'][2]) if s['step'][0] == 'event' else 'type ' + repr(s['step'][1])}  {s['done'] - s['got']:.0f} ms") for s in steps.get(n, []) if "done" in s)
         tu = turns.get(n, {}); tk = f"{tu.get('prompt', '')} / {tu.get('tokens', '')}" if tu else ""
-        th = (tu.get("thought") or "").replace("<think>", "").strip(); th = f"<details><summary>thought ({len(th)} chars)</summary><pre>{html.escape(th)}</pre></details>" if th else ""
+        th = (tu.get("thought") or "").replace("<think>", "").strip(); lab = "🧠 reflection" if tu.get("reflect") else "thought"; th = f"<details><summary>{lab} ({len(th)} chars)</summary><pre>{html.escape(th)}</pre></details>" if th else ""
         elapsed = f"{(tf - origin) / 1e3:.2f}" if tf is not None else ""
         screen = f"<td>{shot(f, n)}</td>" if show_screen else ""
         rows.append(f"<tr class='{'q' if quiet else ''}'><td>{n}</td><td>{elapsed}</td>{screen}<td>{th}<pre>{html.escape(e['text'])}</pre>"
                     + "".join(f"<div class=err>{html.escape(x)}</div>" for x in errors.get(n, [])) + f"</td><td class=st>{st}</td><td>{lat}</td><td>{done}</td><td>{tk}</td></tr>")
     ok = r.get("status") == "done"
     final = '<a href=final.png>final screen</a> · ' if r["final_saved"] else ""
+    res = (f' · <a href="../{html.escape(Path(r["resume"]).name)}/index.html">resuming {html.escape(Path(r["resume"]).name)}</a>'
+           if r.get("resume") else "")
     if local:
         backend = html.escape(str(r.get("capture", "")).upper())
         transport = f"{backend} · local shared memory · no image bytes over HTTP"
@@ -465,7 +491,7 @@ summary{{color:#888;cursor:pointer;font-size:11px}} .b{{display:inline-block;pad
 <h1>{html.escape(r.get('task', ''))}</h1>
 <p><span class=b>{html.escape(r.get('status', '?'))}</span> {html.escape(result)}</p>
 <p>{r.get('seconds')} s · {len(rows)} actions · {r.get('steps')} steps · {r.get('errors')} errors · {r.get('frames')} frames ({r.get('changed')} changed, {r.get('skipped')} skipped)
- · {transport} · screen {r.get('screen')} sent as {r.get('size')} · {final}<a href=events.jsonl>events.jsonl</a> · <a href=run.json>run.json</a>
+ · {transport} · screen {r.get('screen')} sent as {r.get('size')} · {final}<a href=events.jsonl>events.jsonl</a> · <a href=run.json>run.json</a>{res}
  · <label><input type=checkbox onchange="document.body.classList.toggle('hide-q',this.checked)"> hide noop!</label></p>
 {local_timings(ev) if local else ''}
 <p>{timing}</p>
@@ -668,7 +694,7 @@ def main():
         p.add_argument("--display", help="monitor number, 1-based (default primary)" if WINDOWS else "X display (default $DISPLAY)")
         if not WINDOWS: p.add_argument("--xvfb", metavar="WxH", help="start a virtual display of this size for the run (Xvfb)")
         p.add_argument("--size", default="1280x736", help="pictures sent, WxH, multiples of 32")
-        p.add_argument("--cmd", default="ctrl", choices=["ctrl", "super"], help="what cmd! means here"); p.add_argument("--typing-ms", type=float, default=1.0, help="ms between typed characters")
+        p.add_argument("--cmd", default="ctrl", choices=["ctrl", "super"], help="what cmd! means here"); p.add_argument("--typing-ms", type=float, default=10.0, help="ms between typed characters (10 = at most ~100 chars/s)")
     for name in ("run", "batch"):
         p = sub.add_parser(name); p.add_argument("task" if name == "run" else "file"); common(p)
         p.add_argument("--relay"); p.add_argument("--timeout", type=float, default=300); p.add_argument("--out", help="the run's folder" + ("; an earlier batch's: the tasks in its results.jsonl are not run again" if name == "batch" else "")); p.add_argument("--frames", default="changed", choices=FRAME_MODES)

@@ -51,11 +51,12 @@ class Cancelled(Exception):
 class Actions:
     """One ordered input queue. Adapters provide native key, button, motion and text events."""
 
-    def __init__(self, desk, cmd="ctrl", typing_ms=1.0):
+    def __init__(self, desk, cmd="ctrl", typing_ms=10.0):
         self.desk = desk
         self.units, self.cmd, self.typing = (999.0, 999.0), cmd, typing_ms / 1e3
         self.q, self.lock = queue.Queue(), threading.Lock()
         self.epoch = self.active = threading.Event()
+        self.hold = threading.Event()                                           # set: carried-out steps pause between each other (the panel's voice "stop" word) until it is cleared
         self.held_keys, self.held_mods, self.mouse_held = [], [], False
         self.at = desk.pointer() or (0, 0)
         self.on_error = None
@@ -96,6 +97,8 @@ class Actions:
                 continue
             if self.active.is_set():
                 continue
+            while self.hold.is_set():                                           # (a voice pause holds here, between steps; dropped steps never reach it)
+                time.sleep(0.02)
             try:
                 self.perform(step)
                 if not self.active.is_set():
@@ -237,7 +240,7 @@ class Actions:
 class Hands(Actions):
     """XTest input on its own X connection."""
 
-    def __init__(self, desk, cmd="ctrl", typing_ms=1.0):
+    def __init__(self, desk, cmd="ctrl", typing_ms=10.0):
         from Xlib import X, XK, display as xd
         from Xlib.ext import xtest
         self.X, self.XK, self.xtest = X, XK, xtest
