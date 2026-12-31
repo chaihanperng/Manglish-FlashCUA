@@ -398,7 +398,7 @@ class Panel:
 
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("FlashCUA")
+        self.root.title("Manglish FlashCUA")
         self.root.overrideredirect(True)
         self.root.configure(bg=self.BG)
         self.root.attributes("-topmost", True)
@@ -878,7 +878,7 @@ class Panel:
             return
         w = tk.Toplevel(self.root, bg=self.BG)
         self.hist_win = w
-        w.title("FlashCUA history")
+        w.title("Manglish FlashCUA history")
         w.geometry("860x480")
         w.minsize(620, 300)
         w.attributes("-topmost", True)

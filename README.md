@@ -1,20 +1,20 @@
 <div align="center">
-  <h1>FlashCUA</h1>
-  <p><strong>Real-time computer use with open‑source VLMs</strong></p>
+  <h1>Manglish FlashCUA</h1>
+  <p><strong>Real-time computer use with open‑source VLMs — always replies in Chinese with English technical terms</strong></p>
 </div>
 
-> **Fork notice:** This repository is a modified derivative of
+> **Fork notice:** Manglish FlashCUA is a modified derivative of
 > [Pranjal2041/FlashCUA](https://github.com/Pranjal2041/FlashCUA),
 > based on upstream `origin/main` at commit `ab2b1b1`.
 > The original project is Copyright 2026 FlashCUA contributors and is
 > licensed under the Apache License 2.0. See [LICENSE](LICENSE) and
 > [NOTICE](NOTICE) for details.
 
-Give FlashCUA a typed or spoken instruction. A vision-language model reads your screen and streams clicks and keystrokes back to your desktop.
+Give Manglish FlashCUA a typed or spoken instruction. A vision-language model reads your screen and streams clicks and keystrokes back to your desktop. It always responds in Mandarin Chinese while keeping technical terms and names in English.
 
 ## CPU-based ASR & TTS enhancement
 
-The main enhancement in this fork is a **CPU-only speech layer** for FlashCUA: live spoken dictation is handled by a CPU SenseVoice ASR server, and replies are spoken back through a CPU kuih-tts service with Piper as local fallback. The GPU stays reserved for the CUA/VLM model.
+The main enhancement in this fork is a **CPU-only speech layer** for Manglish FlashCUA: live spoken dictation is handled by a CPU SenseVoice ASR server, and replies are spoken back through a CPU kuih-tts service with Piper as local fallback. The GPU stays reserved for the CUA/VLM model. All FlashCUA replies are in Chinese (Mandarin) with English technical terms.
 
 ### Packages and models used
 
@@ -46,7 +46,7 @@ Relative to upstream `origin/main` at commit `ab2b1b1`, this fork adds:
 - **Linux floating panel** (`live/panel.py`, `live/panel.sh`): an always-on-top Tkinter task panel with text and dictation input, run history, resume, live thinking/status display, task controls, and voice integration.
 - **Session memory and continuity** (`live/memory.py`, `live/session.py`, `live/cli.py`): persistent memory notes plus per-run episodes, recent-run context seeding, resume from past runs, and periodic reflection (`reflect_every`).
 - **Pause/resume and thinking support** (`live/cli.py`, `live/desk.py`, `live/session.py`, `live/backends/`): pausing between actions, streaming thinking/reflection state, and backend thought reporting.
-- **Prompt and action robustness** (`live/prompt.txt`, `live/session.py`, `live/progtest.py`, `live/backends/ninfer.py`): Mandarin replies with English technical terms, a voice-friendly first sentence, CJK grammar support in ninfer, filtering leaked think markers, and recovery from malformed quotes/newlines.
+- **Prompt and action robustness** (`live/prompt.txt`, `live/session.py`, `live/progtest.py`, `live/backends/ninfer.py`): Manglish-style replies in Mandarin Chinese with English technical terms kept verbatim, a voice-friendly first sentence, CJK grammar support in ninfer, filtering leaked think markers, and recovery from malformed quotes/newlines.
 - **Local/Windows client support** (`live/desk_win.py`, `live/local.sh`, `tools/requirements-win*.txt`): a Windows desktop/input adapter and requirements, LAN binding default, and updated local startup options.
 - **Tests and validation** (`live/progtest.py`, `live/voicetest.py`): expanded parser regression tests and voice tests.
 
