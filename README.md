@@ -23,6 +23,19 @@ Give FlashCUA a typed or spoken instruction. A vision-language model reads your 
 > licensed under the Apache License 2.0. See [LICENSE](LICENSE) and
 > [NOTICE](NOTICE) for details.
 
+## Local changes in this fork
+
+Relative to upstream `origin/main` at commit `ab2b1b1`, this fork adds:
+
+- **Voice interaction and TTS** (`live/voice.py`, `live/melo_worker.py`): spoken answers, streamed sentence playback, kuih-tts with piper/MeloTTS fallback, voice gating, and voice commands for confirm/cancel, pause/resume, and stopping a task.
+- **Live dictation and ASR** (`live/listen.py`, `asr/x2/funasr_server.py`): a SenseVoice two-pass streaming WebSocket ASR server and microphone client, live text on screen, confirmation/stop-word microphones, and a fix so cancelled dictation cannot leave an `arecord` process holding the microphone.
+- **Linux floating panel** (`live/panel.py`, `live/panel.sh`): an always-on-top Tkinter task panel with text and dictation input, run history, resume, live thinking/status display, task controls, and voice integration.
+- **Session memory and continuity** (`live/memory.py`, `live/session.py`, `live/cli.py`): persistent memory notes plus per-run episodes, recent-run context seeding, resume from past runs, and periodic reflection (`reflect_every`).
+- **Pause/resume and thinking support** (`live/cli.py`, `live/desk.py`, `live/session.py`, `live/backends/`): pausing between actions, streaming thinking/reflection state, and backend thought reporting.
+- **Prompt and action robustness** (`live/prompt.txt`, `live/session.py`, `live/progtest.py`, `live/backends/ninfer.py`): Mandarin replies with English technical terms, a voice-friendly first sentence, CJK grammar support in ninfer, filtering leaked think markers, and recovery from malformed quotes/newlines.
+- **Local/Windows client support** (`live/desk_win.py`, `live/local.sh`, `tools/requirements-win*.txt`): a Windows desktop/input adapter and requirements, LAN binding default, and updated local startup options.
+- **Tests and validation** (`live/progtest.py`, `live/voicetest.py`): expanded parser regression tests and voice tests.
+
 On Click Grid, the [time from screen capture to click](https://cmu-l3.github.io/blog/2026/flashcua/#results-models) was **~100&nbsp;ms** with **Qwen4-35B-A3B** on one B300 and **~114&nbsp;ms** with **DeepSeek-V4.1-Flash-1214** on four B300s. We used both models without additional training.
 
 ## Demos
