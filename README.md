@@ -16,6 +16,13 @@
 
 Give FlashCUA a typed or spoken instruction. A vision-language model reads your screen and streams clicks and keystrokes back to your desktop.
 
+> **Fork notice:** This repository is a modified derivative of
+> [Pranjal2041/FlashCUA](https://github.com/Pranjal2041/FlashCUA),
+> based on upstream `origin/main` at commit `ab2b1b1`.
+> The original project is Copyright 2026 FlashCUA contributors and is
+> licensed under the Apache License 2.0. See [LICENSE](LICENSE) and
+> [NOTICE](NOTICE) for details.
+
 On Click Grid, the [time from screen capture to click](https://cmu-l3.github.io/blog/2026/flashcua/#results-models) was **~100&nbsp;ms** with **Qwen4-35B-A3B** on one B300 and **~114&nbsp;ms** with **DeepSeek-V4.1-Flash-1214** on four B300s. We used both models without additional training.
 
 ## Demos

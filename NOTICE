@@ -1,6 +1,12 @@
 FlashCUA
 Copyright 2026 FlashCUA contributors
 
+This repository is a modified fork of FlashCUA:
+https://github.com/Pranjal2041/FlashCUA
+Based on upstream origin/main at commit ab2b1b1.
+Modifications Copyright 2026 chaihanperng.
+Licensed under the Apache License, Version 2.0.
+
 vLLM (https://github.com/vllm-project/vllm)
 Copyright contributors to the vLLM project
 FlashCUA includes patches to vLLM, licensed under the Apache License, Version 2.0.
