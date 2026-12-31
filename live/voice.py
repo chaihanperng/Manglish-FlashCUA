@@ -11,7 +11,7 @@ In:  JSON lines over the socket. {"say": text} speaks it, cutting off whatever w
      prompt uses it to know when the mic may open without hearing the question itself.
 Out: JSON lines. {"ok": true} once the request is queued.
 With piper, a sentence is split into its Chinese and non-Chinese stretches and each goes to its own
-voice; with Qwen the whole text goes to the one multilingual voice."""
+voice."""
 import json, os, queue, re, select, signal, socket, subprocess, sys, threading, time, urllib.request
 from pathlib import Path
 import numpy as np
@@ -19,7 +19,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 # The daemon can be spawned from any environment (panel, cron, ssh): make sure its audio clients
 # can find the desktop session, whatever the spawner's environment was missing.
-if hasattr(os, "getuid"):    # (MeloTTS/BERT cache dirs; POSIX only — on Windows the piper pair speaks)
+if hasattr(os, "getuid"):    # (POSIX audio environment; on Windows the piper pair speaks)
     os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
 # The piper fallback tokenizes Mandarin through a cached bert-base-chinese tokenizer; offline mode
@@ -29,7 +29,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 VOICES = Path(os.environ.get("VOICE_DIR", str(HERE.parent / "voices")))
 EN_ONNX, ZH_ONNX = VOICES / "en_US-ryan-high.onnx", VOICES / "zh_CN-chaowen-medium.onnx"
-RATE, MAX_CHARS = 44100, 6000          # the shared aplay runs at 44100: MeloTTS is native, piper (22050) is upsampled
+RATE, MAX_CHARS = 44100, 6000          # the shared aplay runs at 44100: kuih-tts is 24000, piper (22050) is upsampled
 HALF_SECOND = int(0.5 * RATE) * 2      # one device write's cap (int16: 2 bytes a sample): backpressure paces the stream, and a cut lands between the slices
 GAP_SILENCE = b"\x00" * HALF_SECOND    # the fixed 0.5 s pause between two consecutive sentences — written as real silence, so the gap is exactly this long
 LEAD_SECONDS = 0.25                    # the writer's maximum run-ahead of real-time playback: the pipewire ring overflows and DROPS beyond a few seconds of run-ahead, so the writer keeps pace itself
@@ -49,105 +49,6 @@ CN_DIGIT = str.maketrans("0123456789", "零一二三四五六七八九")
 def up44(pcm22):
     """Piper's 22050 Hz int16 to 44100 Hz by zero-order hold: the same sound at the shared aplay rate."""
     return np.repeat(np.frombuffer(pcm22, dtype=np.int16), 2).tobytes()
-
-TARGET_SPEAK, PEAK_CAP, MAX_GAIN = 3400.0, 26000.0, 8.0    # one consistent, moderate speech level with headroom
-
-def normalize(pcm, sr=44100, win=0.05):
-    """Loudness-normalize one Melo sentence by its SPEECH level, not its overall RMS: the mixed voice
-    comes out at different levels per sentence, and overall RMS counts pauses, so a sentence with more
-    silence lands quieter even at equal RMS — heard as random louder/softer sentences. The level of the
-    voiced stretches (75th pct) is lifted to one target instead; peak-limited, gain-capped, and true
-    silence stays silence."""
-    a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
-    w = int(win * sr)
-    if a.size == 0:
-        return pcm
-    n = a.size // w
-    if n < 4:
-        return pcm
-    env = np.sqrt((a[:n*w].reshape(n, w)**2).mean(1) + 1e-9)
-    body = float(np.percentile(env[env > 50], 75)) if (env > 50).any() else 0.0
-    if body < 1.0:
-        return pcm                                          # silence stays silence
-    speech = float(np.percentile(env[env > 0.10 * body], 75))
-    out = a * min(MAX_GAIN, TARGET_SPEAK / speech)
-    peak = float(np.abs(out).max())
-    if peak > PEAK_CAP:
-        out *= PEAK_CAP / peak
-    return out.astype(np.int16).tobytes()
-
-def head_fix(pcm, sr=44100, win=0.05, cap=6.0, onset=0.3):
-    """MeloTTS lays down soft stretches anywhere in a sentence — sentence starts, but also whole
-    phrases mid/end (e.g. 一共三个文件 at 15-40 % of the sentence's body level), which hear as parts
-    of the answer getting quieter. Trim the leading silence and lift every soft-but-voiced window to
-    the body level: capped at cap x and smoothed over ~150 ms. The first ~0.3 s gets a lower floor:
-    Melo opens each sentence with a gradual energy ramp (an entry fade), so there even near-silent
-    windows are lifted, while later pauses and breaths (below the floor) stay quiet."""
-    a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
-    w = int(win * sr)
-    if a.size < 4 * w:
-        return pcm
-    n = a.size // w
-    env = np.sqrt((a[:n*w].reshape(n, w)**2).mean(1) + 1e-9)
-    body = float(np.percentile(env[env > 50], 75)) if (env > 50).any() else 0.0
-    if body > 0:                                                        # trim leading silence, keep 20 ms of air
-        start = max(0, int((int(np.argmax(env > 0.05 * body)) - 0.4) * w))
-        a = a[start:]
-        n = a.size // w
-        if n < 4:
-            return pcm
-        a = a[:n*w]
-        env = np.sqrt((a.reshape(n, w)**2).mean(1) + 1e-9)
-        voiced = env[env > 50]
-        body = float(np.percentile(voiced, 75)) if voiced.size else body
-    floor, thresh = max(120.0, 0.06 * body), 0.72 * body
-    floor_head = max(50.0, 0.02 * body)                                 # the entry ramp is speech, not a pause
-    n_onset = int(onset / win)
-    gain = np.ones(n)
-    for i in range(n):
-        fl = floor_head if i < n_onset else floor
-        if body > 0 and fl < env[i] < thresh:
-            gain[i] = min(cap, body / env[i])                           # lift soft speech to the body level
-    k = max(1, (int(0.15 / win) | 1) + 1)                               # odd smoothing kernel, ~150 ms
-    gain = np.convolve(np.pad(gain, k // 2, mode="edge"), np.ones(k) / k, mode="valid")[:n]
-    a *= np.interp(np.arange(a.size), (np.arange(n) + 0.5) * w, gain)
-    # dip pass: after the smoothed lift, re-measure — a run still clearly below body level
-    # (5-35 %, at most 150 ms) beside voiced speech is a level hole: a swallowed syllable, or a
-    # lift the smoothing diluted. Near-silence (<5 %) stays put: that is a pause or a breath.
-    # The lift is applied directly (no smoothing dilution), ramped over one window at each side,
-    # so the gain change stays click-free.
-    if body > 0:
-        env2 = np.sqrt((a[:n*w].reshape(n, w)**2).mean(1) + 1e-9)
-        i = n_onset
-        while i < n:
-            if 0.05 * body < env2[i] < 0.35 * body:
-                j = i
-                while j < n and 0.05 * body < env2[j] < 0.35 * body:
-                    j += 1
-                if j - i <= 3 and ((i > 0 and env2[i-1] > 0.5 * body) or (j < n and env2[j] > 0.5 * body)):
-                    gs = np.ones(n)
-                    for t in range(i, j):
-                        gs[t] = min(8.0, body / env2[t])
-                    lo, hi = max(0, i - 1) * w, min(a.size, (j + 1) * w)
-                    a[lo:hi] *= np.interp(np.arange(lo, hi), (np.arange(n) + 0.5) * w, gs)
-                    env2 = np.sqrt((a[:n*w].reshape(n, w)**2).mean(1) + 1e-9)
-                i = j
-            else:
-                i += 1
-    # fine trim pass: cut the near-silent preamble at 5 ms resolution so each sentence starts right
-    # at the first audible speech. No loudness lift here — boosting the attack ramp peaked too much;
-    # trimming to where the sentence is already audible gives a stronger entry for free.
-    fw = int(0.005 * sr)                                                 # 5 ms
-    m_all = a.size // fw
-    if m_all > 8 and body > 0:
-        fenv0 = np.sqrt((a[:m_all*fw].reshape(m_all, fw)**2).mean(1) + 1e-9)
-        head = fenv0[:min(m_all, 120)]                                    # search only the first 600 ms:
-        strong = head > 0.22 * body
-        if not strong.any():                                              # a soft glide onset may never reach
-            strong = head > 0.10 * body                                   # 22 %: fall back to clearly-voiced,
-        if strong.any():                        # still better than leaving dead air in front
-            a = a[max(0, (int(np.argmax(strong)) - 1) * fw):]
-    return a.astype(np.int16).tobytes()
 
 def cn_version(m):
     """1.2.3 -> 一点二点三: the Mandarin voice reads multi-dot numbers as one value (一点二三),
@@ -507,11 +408,11 @@ class Player:
                 self.q.task_done()                                               # every get() is accounted for: q.join() can return
 
     def _speak(self, kind, text, alive=None):
-        """44100 Hz int16 bytes for one queued item.  'qwen' items stream from kuih-tts — audio
+        """44100 Hz int16 bytes for one queued item.  'kuih' items stream from kuih-tts — audio
         starts as it is generated; if the service fails before the first byte, the piper pair via
         runs() takes over.  alive() False (a newer say or a stop superseded this item) ends the
         stream early: no tail flush, no piper fallback — the caller's generation check drops it."""
-        if kind == "qwen":
+        if kind == "kuih":
             started = False
             need = int(kuih.prebuffer_seconds(text) * RATE) * 2        # bytes to hold before the first write…
             keep = int(0.2 * RATE) * 2                                  # …and headroom to keep once playing
@@ -607,8 +508,8 @@ class Player:
                 cur = f"{cur} {s}".strip() if cur else s
         if cur:
             chunks.append(cur)
-        for chunk in chunks:                                          # 'qwen' = the multilingual path: kuih-tts streams it, piper is the fallback
-            self.q.put((gen, "qwen", chunk))
+        for chunk in chunks:                                          # 'kuih' = the multilingual path: kuih-tts streams it, piper is the fallback
+            self.q.put((gen, "kuih", chunk))
         return len(chunks)
 
     def stop(self):

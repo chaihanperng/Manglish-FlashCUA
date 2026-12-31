@@ -25,7 +25,7 @@ Give FlashCUA a typed or spoken instruction. A vision-language model reads your 
 
 ## CPU-based ASR & TTS enhancement
 
-The main enhancement in this fork is a **CPU-only speech layer** for FlashCUA: live spoken dictation is handled by a CPU SenseVoice ASR server, and replies are spoken back through CPU TTS engines. The GPU stays reserved for the CUA/VLM model.
+The main enhancement in this fork is a **CPU-only speech layer** for FlashCUA: live spoken dictation is handled by a CPU SenseVoice ASR server, and replies are spoken back through a CPU kuih-tts service with Piper as local fallback. The GPU stays reserved for the CUA/VLM model.
 
 ### Packages and models used
 
@@ -42,7 +42,6 @@ The main enhancement in this fork is a **CPU-only speech layer** for FlashCUA: l
 #### TTS (CPU)
 
 - **kuih-tts** ([suarify/kuih-tts-py](https://github.com/suarify/kuih-tts-py)) — primary streaming CPU TTS service (`yiklun` voice, 24 kHz). Its runtime stack includes **onnxruntime**, **jieba**, **misaki**, **spaCy**, **soundfile**, **huggingface-hub**, **pypinyin**, **cn2an**, **num2words**, **ordered-set**, **ToJyutping**, and **opencc-python-reimplemented**.
-- **MeloTTS** ([myshell-ai/MeloTTS](https://github.com/myshell-ai/MeloTTS)) — resident CPU `ZH_MIX_EN` voice worker in `live/melo_worker.py`, using **PyTorch CPU**, **torchaudio**, **transformers**, **jieba**, **pypinyin**, **cn2an**, and **librosa**.
 - **Piper** (`piper-tts[zh]`, [OHF-Voice/piper1-gpl](https://github.com/OHF-Voice/piper1-gpl)) — local fallback voices `en_US-ryan-high` and `zh_CN-chaowen-medium`; the `[zh]` extra installs **g2pw**, **transformers**, **sentence-stream**, and **unicode-rbnf**.
 - **NumPy** — PCM resampling and loudness normalization.
 - **sounddevice** — audio playback on Windows; Linux uses **`aplay`** from ALSA utils.
@@ -53,7 +52,7 @@ CPU ASR/TTS keeps dictation and speech synthesis off the GPU, so the CUA/VLM inf
 
 Relative to upstream `origin/main` at commit `ab2b1b1`, this fork adds:
 
-- **Voice interaction and TTS** (`live/voice.py`, `live/melo_worker.py`): spoken answers, streamed sentence playback, kuih-tts with piper/MeloTTS fallback, voice gating, and voice commands for confirm/cancel, pause/resume, and stopping a task.
+- **Voice interaction and TTS** (`live/voice.py`): spoken answers, streamed sentence playback, kuih-tts with Piper fallback, voice gating, and voice commands for confirm/cancel, pause/resume, and stopping a task.
 - **Live dictation and ASR** (`live/listen.py`, `asr/x2/funasr_server.py`): a SenseVoice two-pass streaming WebSocket ASR server and microphone client, live text on screen, confirmation/stop-word microphones, and a fix so cancelled dictation cannot leave an `arecord` process holding the microphone.
 - **Linux floating panel** (`live/panel.py`, `live/panel.sh`): an always-on-top Tkinter task panel with text and dictation input, run history, resume, live thinking/status display, task controls, and voice integration.
 - **Session memory and continuity** (`live/memory.py`, `live/session.py`, `live/cli.py`): persistent memory notes plus per-run episodes, recent-run context seeding, resume from past runs, and periodic reflection (`reflect_every`).
