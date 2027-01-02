@@ -26,13 +26,6 @@ NOISE_FLOOR = float(os.environ.get("ASR_SILENCE_RMS", "0.005")) # minimum speech
 NOISE_MULT, NOISE_CAP = 2.0, 0.02                      # adaptive threshold: 2x the quietest tenth of frames, capped (a loud steady voice is not "silence")
 FRAME = 640                                            # 20 ms of 16 kHz int16
 TAGS = re.compile(r"<\|[^|>]*\|>")
-# Language markers are lowercase ISO codes (zh, en, ja, ko, yue, minnan, wuyu, nospeech, dialect,
-# and the zh/en · en/zh mixes); emotion/event tags are uppercase and ITN tags are withitn/woitn, so
-# a lowercase tag that is not one of those two is a language.  SenseVoice leads every utterance with
-# one; the speaker only uses zh/en, so any other language marker is a mistranscription.
-LANG_TAG = re.compile(r"<\|([a-z][a-z0-9_]*(?:/[a-z][a-z0-9_]*)*)\|>")
-NOT_LANG = {"withitn", "woitn"}                             # inverse-text-normalisation markers, not languages
-ALLOWED_LANGS = {"zh", "en"}                                 # only these (and zh/en mixes) reach the transcript
 TAIL = 9600                                            # 0.3 s of silence kept across segments
 SENT_END = re.compile(r"[。.!?！？…]")                        # the commit already ends a sentence: no second full stop
 CJK = re.compile(r"[\u4e00-\u9fff]")
@@ -44,19 +37,6 @@ def end_mark(t):
     if not t or SENT_END.search(t[-1]):
         return t
     return t + ("。" if CJK.search(t[-4:]) else ".")
-
-def lang_allowed(raw):
-    """True when the model's language marker is Chinese, English, or a zh/en mix.  SenseVoice tags
-    every utterance <|zh|>/<|en|>/<|ja|>…; the speaker only uses zh/en, so a ja/ko/yue/… marker is
-    a mistranscription of their speech and the text is dropped rather than shown as foreign garbage.
-    The first tag that is a language (lowercase, not an ITN marker) decides; a missing or unrecognised
-    marker is kept (fail-open: never silently discard a real utterance)."""
-    for m in LANG_TAG.finditer(raw):
-        code = m.group(1)
-        if code in NOT_LANG:
-            continue
-        return all(p in ALLOWED_LANGS for p in code.split("/"))
-    return True
 
 def read_key():
     try:
@@ -152,10 +132,7 @@ async def listen(q):
         wav = np.frombuffer(bytes(pcm_bytes), np.int16).astype(np.float32) / 32768
         res = await loop.run_in_executor(None, lambda: m.generate(input=wav, fs=16000, disable_pbar=True))
         try:
-            raw = res[0].get("text", "") or ""
-            if not lang_allowed(raw):                         # a ja/ko/yue… marker on zh/en speech is a mistranscription: drop it, don't show foreign garbage
-                return ""
-            return TAGS.sub("", raw).strip()
+            return TAGS.sub("", res[0].get("text", "") or "").strip()
         except Exception:
             return ""
 
